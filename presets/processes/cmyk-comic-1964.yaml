@@ -1,0 +1,138 @@
+name: cmyk-comic-1964
+aliases: [comic-1964, ben-day, pulp-comic]
+meta:
+  category: process
+  description: >-
+    1964 Silver Age newsprint comic book 4-color CMYK printing: coarse 52 LPI round
+    Ben-Day rosettes, warm faded pulp inks, visible plate misregistration, crisp black
+    keyline preservation, and yellowed groundwood newsprint with tactile pulp fibers.
+  usable: true
+  type_preset: science-mechanics-1960-backpage
+page:
+  width_in: 6.625
+  height_in: 10.25
+  dpi: 300.0
+  seed: 0
+paper:
+  color: [0.91, 0.86, 0.74]
+  yellowing: 0.22
+  edge_yellowing: 0.30
+  edge_yellowing_mm: 14.0
+  mottle: 0.045
+  mottle_mm: 11.0
+  grain: 0.032
+  grain_mm: 0.07
+  fibres: 0.38
+  fibre_length_mm: 1.2
+  fibre_contrast: 0.06
+  foxing: 0.0
+  specks: 0.6
+  speck_mm: 0.13
+  speck_contrast: 0.16
+  flecks: 0.25
+  fleck_contrast: 0.08
+  shives: 0.04
+  hairs: 0.15
+  show_through: 0.06
+  edge_wear: 0.0
+  creases: 0
+  toning: 0.03
+  fine_texture: 1.0
+  stock_spread: 0.0
+  texture_bank: null
+press:
+  process: process
+  screening: am
+  lpi: 52.0
+  angles:
+    C: 15.0
+    M: 75.0
+    Y: 0.0
+    K: 45.0
+    S: 15.0
+  dot_shape: round
+  dot_gain: 0.20
+  dot_roughness_um: 10.0
+  dot_blur_um: 0.0
+  min_dot: 0.02
+  shadow_plug: 0.05
+  dot_noise: 0.05
+  grid_drift: 0.08
+  gain_compensation: 0.45
+  ink_spread_um: 14.0
+  ink_colors:
+    C: [0.06, 0.56, 0.78]
+    M: [0.84, 0.16, 0.38]
+    Y: [0.95, 0.80, 0.14]
+    K: [0.13, 0.12, 0.11]
+    S: [0.82, 0.18, 0.14]
+  ink_density:
+    C: 0.96
+    M: 0.96
+    Y: 0.96
+    K: 1.0
+    S: 1.0
+  density_variation: 0.09
+  ink_grain: 0.14
+  starvation: 0.02
+  misregistration_um:
+    C: [170.0, -110.0]
+    M: [-130.0, 140.0]
+    Y: [90.0, 160.0]
+    K: [0.0, 0.0]
+    S: [0.0, 0.0]
+  slur_um: 8.0
+type:
+  edge_roughness_um: 9.0
+  bleed_um: 10.0
+  inking_variation: 0.07
+  squash_halo: 0.06
+  baseline_wobble_um: 5.0
+  film_density: 0.95
+  solid_density: 0.96
+  weight_um: 8.0
+  impression_um: 6.0
+  impression_ink: 0.12
+  breaks: 0.02
+  fill_in: 0.02
+  ghost: 0.0
+  ghost_mm: 0.35
+  riding: 0.03
+  edge_variation: 0.4
+  damage: 0.05
+  wander_um: 4.0
+  solid_mottle: 0.06
+  pinholes: 2.0
+  tint_offset_um: 30.0
+  tint_unevenness: 0.08
+photo:
+  grain: 0.025
+  grain_um: 25.0
+  contrast: 1.03
+  gamma: 1.0
+  highlight_rolloff: 0.12
+  black_floor: 0.03
+  softness_mm: 0.02
+  vignette: 0.03
+scan:
+  noise: 0.005
+  noise_px: 0.7
+  chroma_noise: 0.25
+  blur_um: 16.0
+  lighting_falloff: 0.05
+  lighting_angle_deg: 30.0
+  black_level: 0.01
+  white_level: 0.99
+  edge_shade: 0.06
+  white_balance: [1.0, 1.0, 1.0]
+  jpeg_quality: 0
+  grey: false
+cmyk:
+  enabled: true
+  ucr: 0.42
+  black_start: 0.28
+  trapping: 0.84
+  ben_day: true
+  keep_black_line: true
+  plate_jitter_um: 25.0
+  sheen: 0.0

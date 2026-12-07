@@ -1,0 +1,310 @@
+{
+ "source": {
+  "file": "hr-chronicle-1961-10-17-p1.jpg",
+  "url": "https://tile.loc.gov/image-services/iiif/service:ndnp:msar:batch_msar_obsidian_ver01:data:sn87065526:00383345315:1961101701:0115/full/pct:75/0/default.jpg",
+  "item": "https://www.loc.gov/resource/sn87065526/1961-10-17/ed-1/?sp=1",
+  "license": "Library of Congress, Chronicling America: 'The Library of Congress believes that the newspapers in Chronicling America are in the public domain or have no known copyright restrictions' (newspapers less than 95 years old may contain copyrighted third-party material; only paper statistics and bare-paper texture are kept here)",
+  "date": "1961-10-17",
+  "sha256": "2cbd96bdfc8c87bc37ddca9ba622d6433139d384ed4c6b69e35c34e83129d79f",
+  "downscaled_to_width": null,
+  "scale": 0.5
+ },
+ "size_px": [
+  2521,
+  3528
+ ],
+ "dpi": 168.06666666666666,
+ "color_mode": "bw",
+ "stats": {
+  "paper_lab": [
+   88.82363568996733,
+   -1.5060866276339624e-05,
+   6.024346488331389e-06
+  ],
+  "paper_grain": 0.0,
+  "paper_spectrum": null,
+  "noise": 0.01,
+  "black_lab": [
+   0.0,
+   0.0,
+   0.0
+  ],
+  "type_tone": [
+   0.02131783589720726,
+   0.17054268717765808,
+   0.3446383476257324,
+   0.5270242691040039,
+   0.6951983571052551,
+   0.8219209909439087,
+   0.8929805159568787,
+   0.9261415004730225,
+   0.9415377974510193,
+   0.951012372970581,
+   0.9581183195114136,
+   0.9640398621559143,
+   0.9687772393226624,
+   0.9735144972801208,
+   0.9770675301551819,
+   0.9806205034255981,
+   0.9841733574867249,
+   0.9877264499664307,
+   0.9912794232368469,
+   0.9948323965072632,
+   0.9983853101730347,
+   1.0019382238388062,
+   1.0066756010055542,
+   1.0125972032546997,
+   1.0232560634613037
+  ],
+  "edge_width": 2.0277118256392352,
+  "edge_width_q": [
+   1.5211205103080199,
+   2.0277118256392352,
+   5.241904017819075
+  ],
+  "type_spectrum": {
+   "freq": [
+    0.04075194771727938,
+    0.053059258201958025,
+    0.06908344358098818,
+    0.08994702034547968,
+    0.11711151108941878,
+    0.15247982620178385,
+    0.19852956538810212,
+    0.2584865769785853,
+    0.33655093309397,
+    0.4381911505439821
+   ],
+   "power": [
+    0.5263269490230811,
+    0.2583517632172447,
+    0.0828618722130807,
+    0.059549877977641386,
+    0.03447094988181817,
+    0.020592424284473432,
+    0.013027288583816696,
+    0.0035531908983209037,
+    0.0010476023158140692,
+    0.00021808160470863252
+   ]
+  },
+  "screen": {
+   "resolved": true,
+   "period": 2.7056647086187082,
+   "angles": {
+    "K": 44.83032613709607
+   },
+   "confidence": 1.0,
+   "strength": null
+  },
+  "tone_range": [
+   0.05302438139915466,
+   0.9959427118301392
+  ],
+  "chroma": null,
+  "lighting": null,
+  "paper_mottle": null,
+  "misregistration": {
+   "R": [
+    0.0,
+    0.0
+   ],
+   "G": [
+    0.0,
+    0.0
+   ],
+   "B": [
+    0.0,
+    0.0
+   ]
+  },
+  "tile_counts": {
+   "paper": 0,
+   "type": 920,
+   "halftone": 254,
+   "tone": 595,
+   "solid": 352,
+   "other": 714
+  },
+  "picture_frac": 0.5329805996472663,
+  "paper_bands": {
+   "sigma_mm": [
+    0.0425,
+    0.085,
+    0.17,
+    0.34,
+    0.68,
+    1.36,
+    2.72
+   ],
+   "std": [
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+   ]
+  },
+  "paper_inclusions": null,
+  "picture_tone": [
+   0.0,
+   0.007105946075171232,
+   0.05447891727089882,
+   0.15633080899715424,
+   0.285422146320343,
+   0.41569778323173523,
+   0.5234712958335876,
+   0.5933464169502258,
+   0.639535129070282,
+   0.6738805770874023,
+   0.7058572769165039,
+   0.7354653477668762,
+   0.7650734186172485,
+   0.7911286354064941,
+   0.8148150444030762,
+   0.8337642550468445,
+   0.8503448367118835,
+   0.865740954875946,
+   0.8799529075622559,
+   0.8941648006439209,
+   0.9083766937255859,
+   0.922588586807251,
+   0.9379847049713135,
+   0.9545652866363525,
+   0.9794361591339111
+  ],
+  "stroke_core_std": 1.5213446617126465,
+  "edge_ragged": 52.16727828979492,
+  "type_impression": {
+   "core": 0.3387167453765869,
+   "glyph_scatter": 0.12192360404492854,
+   "stroke_w_mm": 0.3066934909252901,
+   "stroke_w_spread": 0.4748554399470765,
+   "breaks_per_mm": 0.17360285432462108,
+   "thr": 0.5100667560473084,
+   "n_glyphs": 5814,
+   "levels": {
+    "line": 0.10160168599794134,
+    "word": 0.042733316244359894,
+    "letter": 0.07816066749439435,
+    "line_jump": 0.04781492284209029
+   }
+  },
+  "edge_spread": 1.8349666162932596
+ },
+ "profile_summary": {
+  "halftone": {
+   "resolved": true,
+   "regions_sampled": 55,
+   "tile_px": 128,
+   "lpi_px": 2.7056647086187082,
+   "angle_deg": 44.83032613709607,
+   "dot_shape": "round",
+   "strength": 1888.708038074376,
+   "confidence": 1.0,
+   "tone_range": [
+    0.05302438139915466,
+    0.9959427118301392
+   ],
+   "lpi": 62.11659047453363
+  },
+  "blur": {
+   "samples": 707,
+   "confidence": 1.0,
+   "edge_width_10_90_px": 1.9998417119461456,
+   "psf_sigma_px": 0.780273785386713
+  },
+  "noise": {
+   "std": 0.01,
+   "corr1": 0.2,
+   "std_rgb": [
+    0.01,
+    0.01,
+    0.01
+   ],
+   "chroma_std": 0.0,
+   "std_dark": 0.00705353356897831,
+   "level_dark": 0.0019607844296842813,
+   "level_paper": 0.9,
+   "jpeg_quality": null,
+   "is_grey": true
+  },
+  "ink": {
+   "black_point": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "density": 3.86800373056634,
+   "densities": {
+    "K": 3.86800373056634
+   },
+   "type_core_rel": 0.02013351209461689,
+   "type_stroke_rel": 0.23923352360725403,
+   "dot_gain": 0.15,
+   "dot_gain_confidence": 0.0,
+   "ink_colors": {
+    "K": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "signatures": {
+    "K": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "paper_relative_ink": 0.0,
+   "kind": "magazine"
+  },
+  "paper": {
+   "color_rgb": [
+    0.8745098114013672,
+    0.8745098114013672,
+    0.8745098114013672
+   ],
+   "grain_std": 0.0,
+   "bare_fraction": 0.0,
+   "texture_patches_encoding": "uint8: residual = value / 255 * 0.4 - 0.2 (linear RGB, relative to the paper field)",
+   "confidence": 0.0
+  },
+  "geometry": {
+   "skew_deg": 0.2641935110358844,
+   "curl_px": 0.0,
+   "lighting_range": [
+    0.9999984502792358,
+    0.9999984502792358
+   ],
+   "gutter_shadow": {
+    "side": null,
+    "depth": 0.0,
+    "width_frac": 0.0
+   }
+  },
+  "misregistration": {
+   "offsets_px": {
+    "R": [
+     0.0,
+     0.0
+    ],
+    "G": [
+     0.0,
+     0.0
+    ],
+    "B": [
+     0.0,
+     0.0
+    ]
+   },
+   "confidence": 0.0
+  },
+  "warnings": [
+   "little bare paper; noise level is a default"
+  ]
+ }
+}

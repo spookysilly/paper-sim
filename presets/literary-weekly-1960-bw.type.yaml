@@ -1,0 +1,43 @@
+# Typography and layout half of the preset (the print half is literary-weekly-1960-bw.yaml, fitted by the core).
+# The print half is fitted to Florida Wildlife pages of 1960-64 (a stand-in: no public-domain New Yorker scans were
+# found). The typography is period convention for a black-and-white literary weekly (Caslon-like body, hairline
+# column rules, small boxed ads), not measured from a literary weekly.
+name: literary-weekly-1960-bw
+aliases: [newyorker-1960-bw, literary-1960-bw]
+description: Black-and-white literary weekly, around 1960; three Caslon columns with hairline rules, small boxed ads.
+references: []
+page: {width_in: 8.25, height_in: 11.0, dpi: 220, margins_in: {top: 0.5, right: 0.55, bottom: 0.65, left: 0.6}}
+grid: {columns: 3, gutter_pt: 12, column_rule_pt: 0.3}
+typography:
+  body: {category: clarendon, font: TeX Gyre Schola, size_pt: 9.3, leading_pt: 12.6, justification: justified, indent_em: 1.0, letter_spacing: 0.015em,
+         source: "type study (round 4, after blind test 2: Charis read as a modern screen serif): Florida Wildlife, June 1962, p. 9 is Century Schoolbook / Century Expanded (ball terminals on a and r, open e), x-height about 4.5 pt, stem/x-height 0.21; TeX Gyre Schola 400 (the URW Century Schoolbook design, GUST Font License) matches the letterforms and set width, stem/x-height 0.218"}
+  ad: {category: clarendon, font: TeX Gyre Schola, size_pt: 9.3, leading_pt: 12.6, justification: flush-left, indent_em: 0, source: "as the body; the 1960 think-small ads paired a bold geometric head with a Century-like body"}
+  headline: {category: oldstyle, font: Libre Caslon Display, weight: 400, sizes_pt: [18, 24, 36], caps: false, source: convention}
+  caption: {font: TeX Gyre Schola, size_pt: 7.5, italic: true}   # Century Schoolbook italic: a true period italic
+  small_ad: {category: clarendon, body_font: TeX Gyre Schola, display_font: Libre Caslon Display, size_pt: 7.5, leading_pt: 9.0, head_sizes_pt: [11, 14], head_caps: false, box_rule_pt: 0.5, corner: square, justification: flush-left}
+  small_ad_faces:   # [display, body, head weight, head caps, body weight, bold face, bold weight, body scale]: each shop set its own ad
+    - [Libre Caslon Display, Libre Caslon Text, 400, false, null, Libre Caslon Text, 700, 1]
+    - [Libre Bodoni, TeX Gyre Termes, 400, false, null, Libre Bodoni, 700, 1]
+    - [Jost, TeX Gyre Schola, 500, true, null, Jost, 700, 0.95]
+    - [TeX Gyre Bonum, TeX Gyre Bonum, 700, false, null, TeX Gyre Bonum, 700, 1]
+    - [Archivo Gothic, TeX Gyre Termes, 800, true, null, Archivo Gothic, 800, 1]
+  classified: {font: TeX Gyre Schola, size_pt: 6.5, leading_pt: 7.5}
+  by_archetype:   # the advertiser's own type for some kinds of ad (spec typography still wins)
+    think-small: {display_font: Jost, head_weight: 700, head_caps: false}     # Futura-class bold heads, as the DDB pages of 1959-62
+    headline-only: {display_font: Jost, head_weight: 700, head_caps: false}
+  running_head:
+    {font: TeX Gyre Schola, size_pt: 7.5, template: "{section_name}", rule: below,
+     variants: [{}, {template: "", rule: none}, {template: "{SECTION_NAME}", rule: none}]}
+  folio:
+    {font: TeX Gyre Schola, size_pt: 8, template_outer: "{page}", template_inner: "{MONTH} {day}, {year}", rule: none,
+     variants: [{}, {template_inner: "{month} {day}, {year}"}, {template_inner: ""}]}
+  irregularity:   # measured on Florida Wildlife, June 1962 (baseline sd 0.04-0.05 pt per line, tilt sd about 0.05 deg): very regular
+    {line_dy_pt: 0.045, line_dx_pt: 0.03, line_tilt_deg: 0.035, column_drift_deg: 0.02, word_space_em: 0.012, display_dy_em: 0.005, display_dx_em: 0.004,
+     paste_deg: 0.05, paste_shift_pt: 0.4, rule_play_pt: 0.3}   # paste-up: blocks off square (sd, deg) and out of line (sd, pt); box rules that don't quite meet
+  rules: {weight_pt: 0.25, box_pt: 0.4, corner: square, dash_pt: [2, 2]}   # measured on Florida Wildlife 1960-62: hairlines ~0.2 pt (one scan pixel), boxes ~0.4 pt
+layout:
+  slots: {think-small: full, long-copy: full, headline-only: full, small-space: small-space, coupon: small-space, catalog: quarter, manual: column}
+  editorial_pictures: both   # photo: halftones from the photo bank; cut: line cuts; both
+  neighbours: {editorial: 0.85, small_ads: 0.35, howto: 0.0, classified: 0.0, pictures: 0.3}
+  date: {year: 1960}
+  show_through: true

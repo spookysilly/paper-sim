@@ -1,0 +1,158 @@
+name: riso-3c-zine
+aliases: [riso-3c, risograph-3c, riso-zine]
+meta:
+  category: process
+  description: >-
+    Three-drum Risograph indie zine print in Teal, Sunflower, and Fluorescent Orange on
+    warm off-white recycled zine paper: stochastic grain screening, luminous secondary green
+    and vermilion overprints, slight drum shift, and subtle soy-ink texture.
+  usable: true
+  type_preset: science-mechanics-1960-backpage
+page:
+  width_in: 5.5
+  height_in: 8.5
+  dpi: 300.0
+  seed: 0
+paper:
+  color: [0.955, 0.93, 0.865]
+  yellowing: 0.05
+  edge_yellowing: 0.05
+  edge_yellowing_mm: 10.0
+  mottle: 0.028
+  mottle_mm: 10.0
+  grain: 0.03
+  grain_mm: 0.07
+  fibres: 0.35
+  fibre_length_mm: 1.15
+  fibre_contrast: 0.05
+  foxing: 0.0
+  specks: 0.35
+  speck_mm: 0.11
+  speck_contrast: 0.12
+  flecks: 0.10
+  fleck_contrast: 0.06
+  shives: 0.01
+  hairs: 0.10
+  show_through: 0.04
+  edge_wear: 0.0
+  creases: 0
+  toning: 0.015
+  fine_texture: 1.0
+  stock_spread: 0.0
+  texture_bank: null
+press:
+  process: process
+  screening: am
+  lpi: 72.0
+  angles:
+    C: 15.0
+    M: 75.0
+    Y: 0.0
+    K: 45.0
+    S: 15.0
+  dot_shape: round
+  dot_gain: 0.14
+  dot_roughness_um: 8.0
+  dot_blur_um: 0.0
+  min_dot: 0.02
+  shadow_plug: 0.04
+  dot_noise: 0.07
+  grid_drift: 0.05
+  gain_compensation: 0.55
+  ink_spread_um: 11.0
+  ink_colors:
+    K: [0.02, 0.52, 0.54]
+    C: [0.02, 0.52, 0.54]
+    M: [0.99, 0.36, 0.18]
+    Y: [0.99, 0.82, 0.08]
+    S: [0.99, 0.36, 0.18]
+  ink_density:
+    K: 1.0
+    C: 1.05
+    M: 1.05
+    Y: 1.0
+    S: 1.0
+  density_variation: 0.08
+  ink_grain: 0.22
+  starvation: 0.02
+  misregistration_um:
+    K: [0.0, 0.0]
+    C: [-160.0, 120.0]
+    M: [130.0, -180.0]
+    Y: [190.0, 150.0]
+    S: [0.0, 0.0]
+  slur_um: 4.0
+type:
+  edge_roughness_um: 7.5
+  bleed_um: 8.5
+  inking_variation: 0.07
+  squash_halo: 0.0
+  baseline_wobble_um: 2.0
+  film_density: 0.94
+  solid_density: 0.95
+  weight_um: 3.5
+  impression_um: 3.5
+  impression_ink: 0.06
+  breaks: 0.02
+  fill_in: 0.01
+  ghost: 0.0
+  ghost_mm: 0.35
+  riding: 0.02
+  edge_variation: 0.35
+  damage: 0.02
+  wander_um: 2.0
+  solid_mottle: 0.08
+  pinholes: 1.5
+  tint_offset_um: 0.0
+  tint_unevenness: 0.06
+photo:
+  grain: 0.02
+  grain_um: 25.0
+  contrast: 1.04
+  gamma: 1.0
+  highlight_rolloff: 0.10
+  black_floor: 0.02
+  softness_mm: 0.02
+  vignette: 0.02
+scan:
+  noise: 0.004
+  noise_px: 0.7
+  chroma_noise: 0.20
+  blur_um: 14.0
+  lighting_falloff: 0.04
+  lighting_angle_deg: 30.0
+  black_level: 0.005
+  white_level: 0.99
+  edge_shade: 0.04
+  white_balance: [1.0, 1.0, 1.0]
+  jpeg_quality: 0
+  grey: false
+riso:
+  enabled: true
+  screening: grain
+  overprint_multiply: 0.96
+  roller_marks: 0.22
+  smudge: 0.16
+  ink_grain: 0.22
+  drums:
+    - name: teal
+      color: [0.02, 0.52, 0.54]
+      angle: 15.0
+      lpi: 80.0
+      density: 1.05
+      misregistration_um: [-100.0, 75.0]
+      grain: 0.32
+    - name: sunflower
+      color: [0.99, 0.82, 0.08]
+      angle: 0.0
+      lpi: 80.0
+      density: 1.0
+      misregistration_um: [120.0, 95.0]
+      grain: 0.32
+    - name: fluorescent-orange
+      color: [0.99, 0.36, 0.18]
+      angle: 75.0
+      lpi: 80.0
+      density: 1.05
+      misregistration_um: [85.0, -105.0]
+      grain: 0.32

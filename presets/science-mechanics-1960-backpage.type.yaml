@@ -1,0 +1,47 @@
+# Typography and layout half of the preset (the print half is science-mechanics-1960-backpage.yaml, fitted by the core).
+name: science-mechanics-1960-backpage
+aliases: [popular-mechanics-1960-back, mechanics-backpage-1960, mail-order-backpage-1960]
+description: Back pages of a science-and-mechanics monthly, about 1960; dense bordered mail-order ads in condensed gothic.
+references:
+  - id: mechanics-science-and-mechanics-1960-04-n214
+    note: "x-height 15 px, leading 30 px, rules 2 px, box rules 3 px square, at about 270 px/in (2300 px for 8.5 in)."
+    measured: {body_size_pt: 7.6, leading_pt: 8.0, rule_pt: 0.5, box_pt: 0.8, corner: square, category: grotesque, display_category: condensed-gothic}
+  - id: mechanics-popular-mechanics-1928-12-n300
+    note: "earlier back pages of the same type; condensed gothic body (classified 0.78), display condensed gothic."
+    measured: {body_size_pt: 6.2, leading_pt: 6.9, category: condensed-gothic, display_category: condensed-gothic}
+page: {width_in: 8.25, height_in: 10.75, dpi: 240, margins_in: {top: 0.45, right: 0.45, bottom: 0.55, left: 0.5}}
+grid: {columns: 3, gutter_pt: 8, column_rule_pt: 0}
+typography:
+  body: {category: clarendon, font: TeX Gyre Schola, size_pt: 7.6, leading_pt: 8.2, justification: justified, indent_em: 0.8, letter_spacing: 0.02em, hyphen_min: 5, space_runs: 0.35,
+         source: "type study (round 4): the editorial and how-to text of Science and Mechanics, Feb/Apr 1960 (pp. 171, 191) is Century Expanded with a true Century italic (stem/x-height 0.21); TeX Gyre Schola 400 / italic (GUST Font License) matches roman and italic, 0.219; size as measured earlier (7.6/8.0)"}
+  ad: {category: clarendon, font: TeX Gyre Schola, size_pt: 8.0, leading_pt: 9.0, justification: justified, indent_em: 0, letter_spacing: 0.02em, source: "type study (round 4): the S&M display ads (Apr 1960 p. 227) set their body in Century Schoolbook, inked heavy (stem/x-height 0.27 printed); Archivo Narrow read as a digital Arial Narrow in blind test 2"}
+  headline: {category: condensed-gothic, font: League Gothic, weight: 400, sizes_pt: [16, 22, 30], caps: true, source: "measured display category (condensed gothic)"}
+  caption: {font: Archivo Gothic, size_pt: 7, italic: false, weight: 780, letter_spacing: 0.045em}   # S&M captions are News Gothic Bold (stem/x-height 0.336): Archivo at 88 % width and 780 weight measures 0.33 and matches the letterforms; Libre Franklin read as Arial in blind test 2
+  small_ad: {category: clarendon, body_font: TeX Gyre Schola, display_font: League Gothic, size_pt: 7.0, leading_pt: 7.8, head_sizes_pt: [13, 18], head_caps: true, box_rule_pt: 0.8, corner: square, justification: justified}
+  small_ad_faces:   # [display, body, head weight, head caps, body weight, bold face, bold weight, body scale]: each shop set its own ad
+    - [League Gothic, TeX Gyre Schola, 400, true, null, Archivo Gothic, 800, 1]
+    - [Jost, Jost, 700, false, 400, Jost, 700, 0.95]
+    - [Archivo Gothic, TeX Gyre Schola, 800, true, null, Archivo Gothic, 800, 1.05]
+    - [Besley, TeX Gyre Schola, 800, false, null, Besley, 800, 1]
+    - [Archivo Black, Archivo Gothic, 400, true, 400, Archivo Wide, 800, 0.95]
+    - [Libre Bodoni, TeX Gyre Bonum, 700, false, null, Jost, 700, 1]
+    - [TeX Gyre Bonum, TeX Gyre Bonum, 700, false, null, TeX Gyre Bonum, 700, 1.05]
+    - [Archivo Wide, Archivo Gothic, 800, true, 400, Archivo Wide, 800, 0.9]
+  classified: {font: TeX Gyre Schola, size_pt: 5.8, leading_pt: 6.1}   # blind test 5: Termes read as modern Times (0005, 0023, 0031); period classifieds were set in a sturdy news face: Schola (Century) as the newspaper preset, which the reviewer could not tell from real, set nearly solid
+  running_head:
+    {font: Archivo Gothic, size_pt: 6.5, template: "{section_name}", rule: below,
+     variants: [{}, {template: "", rule: none}, {template: "{SECTION_NAME}", rule: none}, {template: "", template_left: "{MONTH}, {year}", rule: below}]}
+  folio:
+    {font: Archivo Gothic, size_pt: 7, template_outer: "{page}", template_inner: "{MONTH}, {year}", rule: none,
+     variants: [{}, {template_inner: "HOBBY AND MAIL-ORDER PAGES"}, {template_inner: "{MONTH} {year}", template_centre: ""}, {template_inner: ""}]}
+  irregularity:   # estimated between the measured magazine (0.05 pt) and newspaper (0.30 pt): small-ad shops set in metal
+    {line_dy_pt: 0.14, line_dx_pt: 0.08, line_tilt_deg: 0.09, column_drift_deg: 0.04, word_space_em: 0.025, display_dy_em: 0.012, display_dx_em: 0.008,
+     paste_deg: 0.12, paste_shift_pt: 0.8, rule_play_pt: 0.7}   # paste-up: blocks off square (sd, deg) and out of line (sd, pt); box rules that don't quite meet
+  rules: {weight_pt: 0.35, box_pt: 0.75, corner: square, dash_pt: [3, 2], between_ads: true}
+layout:
+  slots: {think-small: half, long-copy: two-thirds, headline-only: half, small-space: small-space, coupon: small-space, catalog: small-space, manual: column}
+  editorial_pictures: both   # editorial and how-to pages ran halftone photographs as well as line cuts
+  editorial_pic_variety: true   # blind test 6: place, size, frame and caption style vary per story
+  neighbours: {editorial: 0.07, small_ads: 0.9, howto: 0.1, classified: 0.1, pictures: 0.45}   # the S&M back pages are display ads; classified ran in its own section
+  date: {year: 1960}
+  show_through: true

@@ -1,0 +1,74 @@
+name: mixed-screen-riso
+description: >-
+  Two-drum Fluorescent Pink and Teal Risograph on warm uncoated Munken cream stock with
+  deliberately contrasting per-plate screening and transfer physics: Atkinson 1-bit dither
+  with capillary fiber bleed on the pink plate, paired with 52 LPI round AM halftone dots
+  and bold drum misregistration on the teal plate.
+type_preset: literary-weekly-1960-bw
+dpi: 300.0
+seed: 0
+steps:
+  - substrate:
+      color: [0.96, 0.935, 0.875]
+      yellowing: 0.04
+      edge_yellowing: 0.04
+      grain: 0.030
+      fibres: 0.32
+      mottle: 0.026
+      specks: 0.20
+      flecks: 0.05
+      hairs: 0.07
+      toning: 0.01
+      show_through: 0.02
+  - separate:
+      mode: spot_drums
+      drums:
+        - name: pink
+          color: [0.98, 0.24, 0.52]
+          density: 1.05
+        - name: teal
+          color: [0.00, 0.50, 0.54]
+          density: 1.05
+  - screen:
+      plates: [pink]
+      method: dither
+      algorithm: atkinson
+      dot_px: 2.6
+      contrast: 1.15
+  - transfer:
+      plates: [pink]
+      ink_bleed:
+        bleed_um: 55.0
+        fiber_wick: 0.38
+        edge_roughness_um: 5.5
+  - screen:
+      plates: [teal]
+      method: am_halftone
+      lpi: 52.0
+      dot_shape: round
+      angle: 30.0
+      dot_gain: 0.15
+      gain_compensation: 0.55
+      dot_roughness_um: 6.0
+      min_dot: 0.02
+      shadow_plug: 0.04
+  - transfer:
+      plates: [teal]
+      misregister:
+        offset_um: [190.0, -140.0]
+  - deposit:
+      mode: translucent
+      overprint_multiply: 0.96
+      ink_grain: 0.16
+  - sheet_fx:
+      roller_marks:
+        strength: 0.28
+        smudge: 0.14
+  - sheet_fx:
+      scan:
+        blur_um: 10.0
+        noise: 0.0035
+        noise_px: 0.7
+        chroma_noise: 0.18
+        lighting_falloff: 0.035
+        edge_shade: 0.035

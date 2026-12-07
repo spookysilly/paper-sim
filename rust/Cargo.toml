@@ -1,0 +1,36 @@
+[package]
+name = "papel"
+version = "0.1.0"
+edition = "2021"
+description = "Pure-Rust vintage print simulator, typesetter, and realism scorer"
+
+[lib]
+name = "papel"
+path = "src/lib.rs"
+
+[[bin]]
+name = "papel"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4.5", features = ["derive"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+serde_yaml = "0.9"
+rayon = "1.10"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+jpeg-encoder = "0.6"
+rand = "0.8"
+rand_chacha = "0.3"
+rand_distr = "0.4"
+zip = { version = "2.2", default-features = false, features = ["deflate"] }
+rustfft = "6.2"
+ttf-parser = "0.25"
+tiny-skia = "0.11"
+anyhow = "1.0"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"

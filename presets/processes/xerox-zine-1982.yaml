@@ -1,0 +1,143 @@
+name: xerox-zine-1982
+aliases: [xerox, photocopy, punk-zine]
+meta:
+  category: process
+  description: >-
+    1982 third-generation punk zine photocopy on cool 20lb bond paper: crushed high-contrast
+    toner blacks, gritty midtone breakup, electrostatic drum speckle, vertical fuser streaks,
+    platen border shadow, slight per-generation skew, and a faint fold crease.
+  usable: true
+  type_preset: science-mechanics-1960-backpage
+page:
+  width_in: 8.5
+  height_in: 11.0
+  dpi: 300.0
+  seed: 0
+paper:
+  color: [0.92, 0.915, 0.90]
+  yellowing: 0.04
+  edge_yellowing: 0.03
+  edge_yellowing_mm: 10.0
+  mottle: 0.02
+  mottle_mm: 12.0
+  grain: 0.02
+  grain_mm: 0.06
+  fibres: 0.12
+  fibre_length_mm: 0.9
+  fibre_contrast: 0.03
+  foxing: 0.0
+  specks: 0.15
+  speck_mm: 0.10
+  speck_contrast: 0.12
+  flecks: 0.0
+  fleck_contrast: 0.04
+  shives: 0.0
+  hairs: 0.08
+  show_through: 0.03
+  edge_wear: 0.0
+  creases: 1
+  crease_strength: 0.22
+  toning: 0.01
+  fine_texture: 0.9
+  stock_spread: 0.0
+  texture_bank: null
+press:
+  process: bw
+  screening: am
+  lpi: 65.0
+  angles:
+    C: 15.0
+    M: 75.0
+    Y: 0.0
+    K: 45.0
+    S: 15.0
+  dot_shape: round
+  dot_gain: 0.22
+  dot_roughness_um: 12.0
+  dot_blur_um: 0.0
+  min_dot: 0.04
+  shadow_plug: 0.12
+  dot_noise: 0.10
+  grid_drift: 0.05
+  gain_compensation: 0.4
+  ink_spread_um: 12.0
+  ink_colors:
+    K: [0.055, 0.055, 0.065]
+    C: [0.0, 0.58, 0.84]
+    M: [0.84, 0.13, 0.45]
+    Y: [0.98, 0.86, 0.10]
+    S: [0.80, 0.18, 0.15]
+  ink_density:
+    K: 1.05
+    C: 1.0
+    M: 1.0
+    Y: 1.0
+    S: 1.0
+  density_variation: 0.10
+  ink_grain: 0.18
+  starvation: 0.03
+  misregistration_um:
+    K: [0.0, 0.0]
+    C: [0.0, 0.0]
+    M: [0.0, 0.0]
+    Y: [0.0, 0.0]
+    S: [0.0, 0.0]
+  slur_um: 4.0
+type:
+  edge_roughness_um: 10.0
+  bleed_um: 8.0
+  inking_variation: 0.08
+  squash_halo: 0.0
+  baseline_wobble_um: 6.0
+  film_density: 1.0
+  solid_density: 1.0
+  weight_um: 10.0
+  impression_um: 4.0
+  impression_ink: 0.08
+  breaks: 0.04
+  fill_in: 0.04
+  ghost: 0.0
+  ghost_mm: 0.35
+  riding: 0.03
+  edge_variation: 0.45
+  damage: 0.08
+  wander_um: 4.0
+  solid_mottle: 0.12
+  pinholes: 4.0
+  tint_offset_um: 0.0
+  tint_unevenness: 0.08
+photo:
+  grain: 0.04
+  grain_um: 28.0
+  contrast: 1.15
+  gamma: 1.05
+  highlight_rolloff: 0.05
+  black_floor: 0.02
+  softness_mm: 0.02
+  vignette: 0.04
+scan:
+  noise: 0.008
+  noise_px: 0.8
+  chroma_noise: 0.15
+  blur_um: 18.0
+  lighting_falloff: 0.05
+  lighting_angle_deg: 30.0
+  black_level: 0.01
+  white_level: 0.99
+  edge_shade: 0.06
+  white_balance: [1.0, 1.0, 1.0]
+  jpeg_quality: 0
+  grey: false
+xerox:
+  enabled: true
+  generations: 3
+  contrast: 1.85
+  gamma: 1.08
+  threshold: 0.48
+  midtone_breakup: 0.50
+  speckle: 0.40
+  streaks: 0.32
+  border_shadow: 0.72
+  skew_per_gen_deg: 0.32
+  toner_color: [0.055, 0.055, 0.065]
+  toner_mottle: 0.26

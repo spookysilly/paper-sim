@@ -1,0 +1,13 @@
+# A recipe as a "manual" (numbered steps) block in half a page of a general weekly.
+id: recipe-card
+archetype: manual
+slot: half
+headline: Lemon Icebox Pie
+subhead: Cool, tart and ready the night before, with no oven needed for the filling.
+points:
+  - Crush 18 graham crackers with 1/4 cup melted butter and press into a 9-inch pie plate. Chill.
+  - Beat 3 egg yolks until thick and stir in one can of sweetened condensed milk.
+  - Add 1/2 cup fresh lemon juice and the grated rind of one lemon; the filling thickens as you stir.
+  - Pour into the crust and chill at least four hours, or overnight.
+  - Top with whipped cream just before serving.
+signoff: From the Kitchen Corner

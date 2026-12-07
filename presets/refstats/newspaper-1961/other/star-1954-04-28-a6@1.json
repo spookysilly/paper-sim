@@ -1,0 +1,316 @@
+{
+ "source": {
+  "file": "star-1954-04-28-a6.jpg",
+  "url": "https://tile.loc.gov/image-services/iiif/service:ndnp:dlc:batch_dlc_fidello_ver01:data:sn83045462:00280606820:1954042801:0615/full/pct:50/0/default.jpg",
+  "item": "https://www.loc.gov/resource/sn83045462/1954-04-28/ed-1/?sp=6",
+  "license": "Library of Congress, Chronicling America: 'The Library of Congress believes that the newspapers in Chronicling America are in the public domain or have no known copyright restrictions' (newspapers less than 95 years old may contain copyrighted third-party material; only paper statistics and bare-paper texture are kept here)",
+  "date": "1954-04-28",
+  "scale": 1.0
+ },
+ "size_px": [
+  2973,
+  4313
+ ],
+ "dpi": 185.8125,
+ "color_mode": "bw",
+ "stats": {
+  "paper_lab": [
+   99.65492610850877,
+   -1.661708598499345e-05,
+   6.64683437179292e-06
+  ],
+  "paper_grain": 0.0,
+  "paper_spectrum": null,
+  "noise": 0.01,
+  "black_lab": [
+   2.1933987495804175,
+   -9.454304006339953e-07,
+   3.781721602535981e-07
+  ],
+  "type_tone": [
+   0.10882405191659927,
+   0.18834932148456573,
+   0.3222866356372833,
+   0.5106359124183655,
+   0.707356333732605,
+   0.8454792499542236,
+   0.9040767550468445,
+   0.9291899800300598,
+   0.9417465329170227,
+   0.9501177072525024,
+   0.9584887623786926,
+   0.9626743197441101,
+   0.9710453748703003,
+   0.9710453748703003,
+   0.9752309322357178,
+   0.97941654920578,
+   0.97941654920578,
+   0.983601987361908,
+   0.983601987361908,
+   0.9877875447273254,
+   0.9919730424880981,
+   0.9919730424880981,
+   0.9961585998535156,
+   1.0003442764282227,
+   1.008715271949768
+  ],
+  "edge_width": 2.1329469052781174,
+  "edge_width_q": [
+   1.6087424307080636,
+   2.1329469052781174,
+   6.019180212598458
+  ],
+  "type_spectrum": {
+   "freq": [
+    0.03589682359365734,
+    0.04736614270344993,
+    0.06249999999999998,
+    0.08246924442330587,
+    0.10881882041201552,
+    0.14358729437462936,
+    0.18946457081379978,
+    0.24999999999999997,
+    0.32987697769322355,
+    0.43527528164806206
+   ],
+   "power": [
+    0.7830302149482393,
+    0.5769802763344806,
+    0.1746294865920134,
+    0.09116101630206752,
+    0.06626987061894923,
+    0.055831927084511505,
+    0.02453792137240121,
+    0.008228263604678964,
+    0.0019235771591873466,
+    0.0004376609317096879
+   ]
+  },
+  "screen": {
+   "resolved": false,
+   "period": 1.3970864661654134,
+   "angles": {
+    "K": 45.0
+   },
+   "confidence": 0.0,
+   "strength": 24.858058420638656
+  },
+  "tone_range": [
+   0.07895597070455551,
+   0.9849978685379028
+  ],
+  "chroma": null,
+  "lighting": null,
+  "paper_mottle": null,
+  "misregistration": {
+   "R": [
+    0.0,
+    0.0
+   ],
+   "G": [
+    0.0,
+    0.0
+   ],
+   "B": [
+    0.0,
+    0.0
+   ]
+  },
+  "tile_counts": {
+   "paper": 0,
+   "type": 1869,
+   "halftone": 0,
+   "tone": 177,
+   "solid": 146,
+   "other": 890
+  },
+  "picture_frac": 0.23231667748215445,
+  "paper_bands": {
+   "sigma_mm": [
+    0.0425,
+    0.085,
+    0.17,
+    0.34,
+    0.68,
+    1.36,
+    2.72
+   ],
+   "std": [
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+   ]
+  },
+  "paper_inclusions": null,
+  "picture_tone": [
+   0.05441202595829964,
+   0.08371081203222275,
+   0.1004529744386673,
+   0.12556621432304382,
+   0.15486499667167664,
+   0.17160716652870178,
+   0.19253486394882202,
+   0.28880229592323303,
+   0.44785284996032715,
+   0.6152744889259338,
+   0.7324696183204651,
+   0.8078092336654663,
+   0.853850245475769,
+   0.8831490278244019,
+   0.899891197681427,
+   0.9166333675384521,
+   0.9250044226646423,
+   0.93756103515625,
+   0.9459322094917297,
+   0.9543032050132751,
+   0.9584887623786926,
+   0.9668598175048828,
+   0.9710453748703003,
+   0.97941654920578,
+   0.9919730424880981
+  ],
+  "stroke_core_std": 0.5181125998497009,
+  "edge_ragged": 44.96702575683594,
+  "type_impression": {
+   "core": 0.2678745985031128,
+   "glyph_scatter": 0.12952652962349923,
+   "stroke_w_mm": 0.45734150411015434,
+   "stroke_w_spread": 0.6547759976350759,
+   "breaks_per_mm": 0.12315464600191156,
+   "thr": 0.5544120259582996,
+   "n_glyphs": 12854,
+   "levels": {
+    "line": 0.08140478682756802,
+    "word": 0.03813305987912335,
+    "letter": 0.08833353571402845,
+    "line_jump": 0.03329359667753485
+   }
+  },
+  "edge_spread": 2.0677672617993803
+ },
+ "profile_summary": {
+  "halftone": {
+   "resolved": false,
+   "regions_sampled": 53,
+   "tile_px": 128,
+   "weak_peak": {
+    "period_px": 4.208188060813433,
+    "angle_deg": 89.73060557924953,
+    "strength": 24.858058420638656
+   },
+   "lpi_px": 1.3970864661654134,
+   "angle_deg": 45.0,
+   "dot_shape": "round",
+   "strength": 0.0,
+   "confidence": 0.0,
+   "fallback": true,
+   "tone_range": [
+    0.07895597070455551,
+    0.9849978685379028
+   ],
+   "lpi": 133.0
+  },
+  "blur": {
+   "samples": 534,
+   "confidence": 1.0,
+   "edge_width_10_90_px": 1.9310516882553619,
+   "psf_sigma_px": 0.7534341350976831
+  },
+  "noise": {
+   "std": 0.01,
+   "corr1": 0.2,
+   "std_rgb": [
+    0.01,
+    0.01,
+    0.01
+   ],
+   "chroma_std": 0.0,
+   "std_dark": 0.008428563363850117,
+   "level_dark": 0.08235294371843338,
+   "level_paper": 0.9,
+   "jpeg_quality": 74.81019522776572,
+   "is_grey": true
+  },
+  "ink": {
+   "black_point": [
+    0.0313725508749485,
+    0.0313725508749485,
+    0.0313725508749485
+   ],
+   "density": 2.610831144699118,
+   "densities": {
+    "K": 2.610831144699118
+   },
+   "type_core_rel": 0.10882405191659927,
+   "type_stroke_rel": 0.24276134371757507,
+   "dot_gain": 0.15,
+   "dot_gain_confidence": 0.0,
+   "ink_colors": {
+    "K": [
+     0.0313725508749485,
+     0.0313725508749485,
+     0.0313725508749485
+    ]
+   },
+   "signatures": {
+    "K": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "paper_relative_ink": 0.05022648721933365,
+   "kind": "magazine"
+  },
+  "paper": {
+   "color_rgb": [
+    0.9960784316062927,
+    0.9960784316062927,
+    0.9960784316062927
+   ],
+   "grain_std": 0.0,
+   "bare_fraction": 0.0,
+   "texture_patches_encoding": "uint8: residual = value / 255 * 0.4 - 0.2 (linear RGB, relative to the paper field)",
+   "confidence": 0.0
+  },
+  "geometry": {
+   "skew_deg": -0.2026323297453132,
+   "curl_px": 0.0,
+   "lighting_range": [
+    0.9999988079071045,
+    0.9999988079071045
+   ],
+   "gutter_shadow": {
+    "side": null,
+    "depth": 0.0,
+    "width_frac": 0.0
+   }
+  },
+  "misregistration": {
+   "offsets_px": {
+    "R": [
+     0.0,
+     0.0
+    ],
+    "G": [
+     0.0,
+     0.0
+    ],
+    "B": [
+     0.0,
+     0.0
+    ]
+   },
+   "confidence": 0.0
+  },
+  "warnings": [
+   "only a weak periodic structure (4.21 px, strength 25): probably moire of a screen this scan does not resolve; treated as unresolved",
+   "halftone screen not resolved by this scan; continuous tone will be printed unscreened (as the scan shows it)",
+   "little bare paper; noise level is a default"
+  ]
+ }
+}

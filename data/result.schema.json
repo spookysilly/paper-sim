@@ -1,0 +1,294 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "papel/result.schema.json",
+ "title": "papel result sidecar",
+ "description": "Written next to every image papel makes (<stem>.json). render, sweep and compose share the top level.",
+ "type": "object",
+ "required": [
+  "tool",
+  "command",
+  "image",
+  "seed",
+  "mode",
+  "inputs",
+  "warnings",
+  "exit"
+ ],
+ "properties": {
+  "tool": {
+   "type": "object",
+   "required": [
+    "name",
+    "version"
+   ],
+   "properties": {
+    "name": {
+     "enum": ["papel", "papel-studio", "paper-sim", "period-press"]
+    },
+    "version": {
+     "type": "string"
+    }
+   }
+  },
+  "command": {
+   "enum": [
+    "render",
+    "sweep",
+    "compose"
+   ]
+  },
+  "image": {
+   "type": "string",
+   "description": "absolute path of the image"
+  },
+  "json": {
+   "type": "string"
+  },
+  "preset": {
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "seed": {
+   "type": "integer"
+  },
+  "mode": {
+   "enum": [
+    "page",
+    "block",
+    "preview",
+    "composite"
+   ]
+  },
+  "inputs": {
+   "type": "object",
+   "properties": {
+    "spec": {
+     "$ref": "#/$defs/input"
+    },
+    "artwork": {
+     "$ref": "#/$defs/input"
+    },
+    "params_file": {
+     "$ref": "#/$defs/input"
+    },
+    "from_cell": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "host": {
+     "type": [
+      "object",
+      "null"
+     ]
+    }
+   }
+  },
+  "overrides": {
+   "type": "array",
+   "items": {
+    "type": "string"
+   }
+  },
+  "params": {
+   "type": [
+    "object",
+    "null"
+   ],
+   "description": "the full resolved PressParams"
+  },
+  "page": {
+   "type": [
+    "object",
+    "null"
+   ]
+  },
+  "typeset": {
+   "type": [
+    "object",
+    "null"
+   ]
+  },
+  "loupes": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "required": [
+     "name",
+     "box",
+     "image"
+    ],
+    "properties": {
+     "name": {
+      "type": "string"
+     },
+     "box": {
+      "type": "array",
+      "items": {
+       "type": "integer"
+      },
+      "minItems": 4,
+      "maxItems": 4
+     },
+     "image": {
+      "type": "string"
+     }
+    }
+   }
+  },
+  "realism": {
+   "oneOf": [
+    {
+     "type": "null"
+    },
+    {
+     "type": "object",
+     "required": [
+      "score",
+      "metrics",
+      "subscores",
+      "warnings",
+      "advice",
+      "reference"
+     ],
+     "properties": {
+      "score": {
+       "type": "number",
+       "minimum": 0,
+       "maximum": 1
+      },
+      "metrics": {
+       "type": "object"
+      },
+      "subscores": {
+       "type": "object"
+      },
+      "warnings": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      "advice": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      "reference": {
+       "type": "object",
+       "required": [
+        "ids"
+       ],
+       "properties": {
+        "ids": {
+         "type": "array"
+        },
+        "stats": {
+         "type": "array"
+        }
+       }
+      }
+     }
+    }
+   ]
+  },
+  "seam": {
+   "type": [
+    "object",
+    "null"
+   ]
+  },
+  "axes": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "required": [
+     "param",
+     "path",
+     "values"
+    ]
+   }
+  },
+  "cells": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "required": [
+     "id",
+     "overrides",
+     "images"
+    ],
+    "properties": {
+     "id": {
+      "type": "string",
+      "pattern": "^(r\\d+)?c\\d+$"
+     },
+     "overrides": {
+      "type": "object"
+     },
+     "images": {
+      "type": "object"
+     },
+     "realism": {
+      "type": [
+       "object",
+       "null"
+      ]
+     }
+    }
+   }
+  },
+  "base_params": {
+   "type": "object"
+  },
+  "timings_s": {
+   "type": "object"
+  },
+  "warnings": {
+   "type": "array",
+   "items": {
+    "type": "string"
+   }
+  },
+  "notes": {
+   "type": "array"
+  },
+  "exit": {
+   "enum": [
+    0,
+    3
+   ]
+  }
+ },
+ "$defs": {
+  "input": {
+   "oneOf": [
+    {
+     "type": "null"
+    },
+    {
+     "type": "object",
+     "required": [
+      "path",
+      "sha256"
+     ],
+     "properties": {
+      "path": {
+       "type": "string"
+      },
+      "sha256": {
+       "type": [
+        "string",
+        "null"
+       ]
+      }
+     }
+    }
+   ]
+  }
+ }
+}

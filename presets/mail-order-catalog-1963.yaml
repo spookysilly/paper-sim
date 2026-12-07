@@ -1,0 +1,317 @@
+page: {width_in: 8.3, height_in: 11.07654761904762, dpi: 506.0240963855421, seed: 0}
+paper:
+  color: [0.9073362350463867, 0.845541775226593, 0.7786418199539185]
+  yellowing: 0.0
+  edge_yellowing: 0.0
+  edge_yellowing_mm: 12.0
+  mottle: 0.03707408897069677
+  mottle_mm: 10.0
+  grain: 0.0
+  grain_mm: 0.06
+  fibres: 0.5
+  fibre_length_mm: 1.0
+  fibre_contrast: 0.035
+  foxing: 0.0
+  foxing_mm: 1.0
+  speck_page_spread: 0.8
+  specks: 0.07601775841357372
+  speck_mm: 0.15058571428571427
+  speck_contrast: 0.3632092771256076
+  flecks: 0.0
+  fleck_contrast: 0.0908023192814019
+  shives: 0.00045347051144937686
+  shive_mm: 0.8
+  speck_clustering: 0.6
+  hairs: 0.3
+  setoff: 0.05
+  show_through: 0.03
+  show_through_mm: 0.45
+  edge_wear: 0.0
+  creases: 0
+  crease_strength: 0.4
+  octave_mm: [0.0425, 0.085, 0.17, 0.34, 0.68, 1.36, 2.72]
+  octave_amp: [0.006556930590228273, 0.011633574762068204, 0.007397002370614563, 0.0032264200498908456, 0.0013217006063497556,
+    0.00018735558032647082, 0.0]
+  stock_colors: [0.874518096446991, 0.8117497563362122, 0.7509586811065674, 0.7785453796386719, 0.6980102062225342,
+    0.588178813457489, 0.9186834096908569, 0.8009631633758545, 0.7058453559875488, 0.6941176056861877, 0.7137255668640137,
+    0.5333333015441895, 0.8628023862838745, 0.7588297128677368, 0.5686525702476501, 0.8392155766487122, 0.7960785031318665,
+    0.5882352590560913, 0.8862743973731995, 0.7882353067398071, 0.5607842803001404, 0.9999998211860657, 0.9882352948188782,
+    0.7882352471351624]
+  stock_spread: 0.6
+  fine_texture: 0.5
+  tint_gradient: 0.12
+  toning: 0.05
+  age_variation: 0.5
+  texture_bank: mail-order-catalog-1963
+  texture_bank_mix: 1.0
+press:
+  process: process
+  screening: am
+  lpi: 131.79865414537045
+  angles: {K: 45.0, C: 15.0, M: 75.0, Y: 0.0, S: 15.0}
+  dot_shape: round
+  fm_dot_um: 30.0
+  dot_gain: 0.15
+  dot_roughness_um: 8.0
+  dot_blur_um: 37.12930000000001
+  min_dot: 0.04
+  shadow_plug: 0.08
+  picture_gain_variation: 0.15
+  scan_alias: 0.0
+  grid_drift: 0.2
+  dot_noise: 0.05
+  gain_compensation: 0.6
+  ink_spread_um: 10.0
+  ink_colors:
+    K: [0.3, 0.24, 0.21]
+    C: [0.3872438371181488, 0.703172504901886, 0.8629899024963379]
+    M: [0.8062124848365784, 0.13941723108291626, 0.39789092540740967]
+    Y: [0.9636430144309998, 0.8619188070297241, 0.27277272939682007]
+    S: [0.8, 0.18, 0.15]
+  ink_density: {K: 1.8, C: 1.0, M: 1.0, Y: 1.0, S: 1.0}
+  density_variation: 0.08
+  ink_grain: 0.05
+  density_variation_mm: 35.0
+  starvation: 0.08
+  starvation_dir: y
+  misregistration_um:
+    K: [0.0, 0.0]
+    C: [0.29589213750192095, 0.5447379711571904]
+    M: [0.0, 0.0]
+    Y: [0.48378335497829883, 0.6524157692944365]
+    S: [0.0, 0.0]
+  slur_um: 15.0
+  slur_angle_deg: 90.0
+type: {edge_roughness_um: 12.0, bleed_um: 12.0, inking_variation: 0.08, squash_halo: 0.0, baseline_wobble_um: 8.0,
+  film_density: 0.6, solid_density: 0.45, weight_um: 30.0, impression_um: 1.9608715281371831, impression_ink: 0.03921743056274366,
+  breaks: 0.03, fill_in: 0.0, ghost: 0.0, ghost_mm: 0.35, fill_by_area: true, area_ink: 0.8, letter_ink: 0.1, damage_in_ink: true,
+  bold_smooth: 0.6, dot_variation: 0.2, pinhole_clustering: 0.6, riding: 0.05, edge_variation: 0.8, damage: 0.0,
+  wander_um: 8.0, solid_mottle: 0.18, pinholes: 3.0, tint_offset_um: 120.0, tint_unevenness: 0.3}
+photo: {grain: 0.01, grain_um: 25.0, contrast: 1.0, gamma: 1.0, highlight_rolloff: 0.0, black_floor: 0.0, softness_mm: 0.08,
+  vignette: 0.08, sepia: 0.7, border_rough_um: 60.0}
+scan:
+  noise: 0.0018346823286265136
+  noise_px: 0.7
+  chroma_noise: 0.0
+  blur_um: 72.97581695210786
+  skew_deg: 0.0
+  lighting_falloff: 0.11933359276725798
+  lighting_angle_deg: 30.0
+  gutter: none
+  gutter_depth: 0.0
+  gutter_mm: 20.0
+  curl_mm: 0.0
+  black_level: 0.0
+  white_level: 0.985
+  light_blotch: 0.12
+  banding: 0.012
+  sharpen: 0.9
+  sharpen_um: 150.0
+  sharpen_share: 0.8
+  blur_jitter: 0.3
+  lighting_jitter: 0.12
+  focus_variation: 0.5
+  edge_shade: 0.2
+  edge_shade_mm: 10.0
+  exposure_jitter: 0.015
+  wb_warm: 0.15
+  wb_jitter: 0.015
+  jpeg_choices: [75, 95]
+  white_balance: [1.0, 1.0, 1.0]
+  jpeg_quality: 95
+  grey: false
+name: mail-order-catalog-1963
+aliases: [sears-catalog-1963, catalog-1963, department-store-catalog-1964]
+meta:
+  description: 'Mail-order catalogue page, 1963: letterpress/offset on thin catalogue stock, process-colour and
+    black halftones, dense small type. Fitted to the Montgomery Ward 1963 garden catalogue scanned at 600 ppi (downsampled
+    to ~500 dpi), which resolves the screen. Fitted ruling: 132 lpi at 506 dpi.'
+  sources:
+  - {file: mw-1963-garden-n10-4200.jpg, url: 'https://archive.org/download/MontgomeryWard1963GardenCatalog/page/n10.jpg',
+    max_width: 4200, item: 'https://archive.org/details/MontgomeryWard1963GardenCatalog', license: 'Internet Archive
+      item marked Public Domain Mark 1.0 (https://creativecommons.org/publicdomain/mark/1.0/) (uploader: APT Building
+      Technology Heritage Library)', date: '1963'}
+  - {file: mw-1963-garden-n20-4200.jpg, url: 'https://archive.org/download/MontgomeryWard1963GardenCatalog/page/n20.jpg',
+    max_width: 4200, item: 'https://archive.org/details/MontgomeryWard1963GardenCatalog', license: 'Internet Archive
+      item marked Public Domain Mark 1.0 (https://creativecommons.org/publicdomain/mark/1.0/)', date: '1963'}
+  - {file: mw-1963-garden-n40-4200.jpg, url: 'https://archive.org/download/MontgomeryWard1963GardenCatalog/page/n40.jpg',
+    max_width: 4200, item: 'https://archive.org/details/MontgomeryWard1963GardenCatalog', license: 'Internet Archive
+      item marked Public Domain Mark 1.0 (https://creativecommons.org/publicdomain/mark/1.0/)', date: '1963'}
+  fitted: '2026-12-06'
+  refstats: [refstats/mail-order-catalog-1963/mw-1963-garden-n10-4200@1.json, refstats/mail-order-catalog-1963/mw-1963-garden-n10-4200@0.5.json,
+    refstats/mail-order-catalog-1963/mw-1963-garden-n10-4200@0.33.json, refstats/mail-order-catalog-1963/mw-1963-garden-n20-4200@1.json,
+    refstats/mail-order-catalog-1963/mw-1963-garden-n20-4200@0.5.json, refstats/mail-order-catalog-1963/mw-1963-garden-n20-4200@0.33.json,
+    refstats/mail-order-catalog-1963/mw-1963-garden-n40-4200@1.json, refstats/mail-order-catalog-1963/mw-1963-garden-n40-4200@0.5.json,
+    refstats/mail-order-catalog-1963/mw-1963-garden-n40-4200@0.33.json]
+  refstats_category: [refstats/mail-order-catalog-1963/other/wbell-1964-n181@1.json, refstats/mail-order-catalog-1963/other/wbell-1964-n181@0.5.json,
+    refstats/mail-order-catalog-1963/other/wbell-1964-n181@0.33.json, refstats/mail-order-catalog-1963/other/wbell-1964-n150@1.json,
+    refstats/mail-order-catalog-1963/other/wbell-1964-n150@0.5.json, refstats/mail-order-catalog-1963/other/wbell-1964-n150@0.33.json,
+    refstats/mail-order-catalog-1963/other/wbell-1964-n100@1.json, refstats/mail-order-catalog-1963/other/wbell-1964-n100@0.5.json,
+    refstats/mail-order-catalog-1963/other/wbell-1964-n100@0.33.json, refstats/mail-order-catalog-1963/other/wbell-1964-n120@1.json,
+    refstats/mail-order-catalog-1963/other/wbell-1964-n120@0.5.json, refstats/mail-order-catalog-1963/other/wbell-1964-n120@0.33.json,
+    refstats/mail-order-catalog-1963/other/gallagher-1962-n10@1.json, refstats/mail-order-catalog-1963/other/gallagher-1962-n10@0.5.json,
+    refstats/mail-order-catalog-1963/other/gallagher-1962-n10@0.33.json]
+  texture_bank: banks/mail-order-catalog-1963.npz
+  fit:
+    direct: [page.dpi, press.lpi (weak screen peak in the scans), 'press.lpi (nominal: screen not resolved by the
+        scans)', press.ink_colors]
+    fitted:
+      paper.color: [0.9073362350463867, 0.845541775226593, 0.7786418199539185]
+      press.ink_density.K: 1.8
+      paper.grain: 0.0
+      paper.texture_bank_mix: 1.0
+      paper.mottle: 0.03707408897069677
+      scan.lighting_falloff: 0.11933359276725798
+      press.dot_blur_um: 37.12930000000001
+      photo.black_floor: 0.0
+      photo.highlight_rolloff: 0.0
+      photo.gamma: 1.0
+      type.inking_variation: 0.08
+      type.edge_roughness_um: 12.0
+      type.bleed_um: 12.0
+      scan.noise: 0.0018346823286265136
+      scan.blur_um: 72.97581695210786
+      type.film_density: 0.75
+      type.weight_um: 30.0
+      type.impression_ink: 0.03921743056274366
+      type.impression_um: 1.9608715281371831
+      paper.specks: 0.07601775841357372
+      paper.flecks: 0.0
+      paper.shives: 0.00045347051144937686
+      paper.speck_contrast: 0.3632092771256076
+    font_for_validation: Jost[wght].ttf
+  realism:
+    real_vs_real: [0.729, 0.666, 0.779]
+    clean_digital: 0.0
+    generated: 0.639
+    generated_warnings: ['black_point: ink black differs ([10.6, 5.2, 5.1] vs [2.3, 0.4, -1.1] Lab) (sub-score 0.29)',
+      'picture_tone: picture_tone (sub-score 0.17)', 'stroke_width: stroke weight differs (the typeface''s weight,
+        or type.weight_um) (sub-score 0.15)', 'paper_specks: specks and flecks in the sheet differ (paper.specks,
+        paper.flecks) (sub-score 0.32)', 'impression_levels: darkness varies at the wrong level (line / word / letter:
+        type.impression_um and its fields) (sub-score 0.27)']
+  validation:
+    fitted_real_leave_one_out: [0.729, 0.666, 0.779]
+    heldout_same_publication:
+      mw-1961-ss-tools-n10.jpg:
+        score: 0.196
+        dpi: 303
+        matched_ref_dpi: [253, 253, 253]
+        license: Internet Archive item marked Public Domain Mark 1.0 (https://creativecommons.org/publicdomain/mark/1.0/)
+        url: https://archive.org/download/montgomery-ward-1961-spr-sum-catalog-tools/page/n10.jpg
+      mw-1961-ss-tools-n20.jpg:
+        score: 0.321
+        dpi: 303
+        matched_ref_dpi: [253, 253, 253]
+        license: Internet Archive item marked Public Domain Mark 1.0 (https://creativecommons.org/publicdomain/mark/1.0/)
+        url: https://archive.org/download/montgomery-ward-1961-spr-sum-catalog-tools/page/n20.jpg
+      mw-1961-ss-tools-n30.jpg:
+        score: 0.142
+        dpi: 303
+        matched_ref_dpi: [253, 253, 253]
+        license: Internet Archive item marked Public Domain Mark 1.0 (https://creativecommons.org/publicdomain/mark/1.0/)
+        url: https://archive.org/download/montgomery-ward-1961-spr-sum-catalog-tools/page/n30.jpg
+      mw-1961-ss-tools-n40.jpg:
+        score: 0.29
+        dpi: 303
+        matched_ref_dpi: [253, 253, 253]
+        license: Internet Archive item marked Public Domain Mark 1.0 (https://creativecommons.org/publicdomain/mark/1.0/)
+        url: https://archive.org/download/montgomery-ward-1961-spr-sum-catalog-tools/page/n40.jpg
+    different_publication:
+      wbell-1964-n181.jpg:
+        score: 0.181
+        dpi: 260
+        matched_ref_dpi: [253, 253, 253]
+        license: Internet Archive item marked Public Domain Mark 1.0 (https://creativecommons.org/publicdomain/mark/1.0/)
+        url: https://archive.org/download/w-bell-department-store-1964/page/n181.jpg
+      wbell-1964-n150.jpg:
+        score: 0.198
+        dpi: 258
+        matched_ref_dpi: [253, 253, 253]
+        license: Internet Archive item marked Public Domain Mark 1.0 (https://creativecommons.org/publicdomain/mark/1.0/)
+        url: https://archive.org/download/w-bell-department-store-1964/page/n150.jpg
+      wbell-1964-n100.jpg:
+        score: 0.135
+        dpi: 253
+        matched_ref_dpi: [253, 253, 253]
+        license: Internet Archive item marked Public Domain Mark 1.0 (https://creativecommons.org/publicdomain/mark/1.0/)
+        url: https://archive.org/download/w-bell-department-store-1964/page/n100.jpg
+      wbell-1964-n120.jpg:
+        score: 0.139
+        dpi: 259
+        matched_ref_dpi: [253, 253, 253]
+        license: Internet Archive item marked Public Domain Mark 1.0 (https://creativecommons.org/publicdomain/mark/1.0/)
+        url: https://archive.org/download/w-bell-department-store-1964/page/n120.jpg
+      gallagher-1962-n10.jpg:
+        score: 0.013
+        dpi: 300
+        matched_ref_dpi: [253, 253, 253]
+        license: Internet Archive item marked Public Domain Mark 1.0 (https://creativecommons.org/publicdomain/mark/1.0/)
+        url: https://archive.org/download/helen-gallagher-foster-house-christmas-catalog-1962/page/n10.jpg
+    heldout_same_issue:
+      mw-1963-garden-n60-4200.jpg:
+        score: 0.485
+        dpi: 506
+        matched_ref_dpi: [506, 506, 506]
+        license: Internet Archive item marked Public Domain Mark 1.0 (https://creativecommons.org/publicdomain/mark/1.0/)
+        url: https://archive.org/download/MontgomeryWard1963GardenCatalog/page/n60.jpg
+      mw-1963-garden-n70-4200.jpg:
+        score: 0.132
+        dpi: 506
+        matched_ref_dpi: [506, 506, 506]
+        license: Internet Archive item marked Public Domain Mark 1.0 (https://creativecommons.org/publicdomain/mark/1.0/)
+        url: https://archive.org/download/MontgomeryWard1963GardenCatalog/page/n70.jpg
+    generated: 0.639
+    generated_with_artwork: 0.225
+    generated_vs_heldout_refs: 0.168
+    heldout_vs_fitted_refs_mean: 0.237
+    stages_off_paper_scan: 0.145
+    generated_preview_900px:
+      score: 0.21
+      not_scorable: [type_tone, edge_width, type_spectrum, screen_period, screen_angle, lighting, paper_mottle,
+        picture_tone, edge_spread, paper_bands, type_core, glyph_scatter, stroke_width, paper_specks, impression_levels]
+    clean_digital: 0.0
+  pages:
+    fitting: [mw-1963-garden-n10-4200.jpg, mw-1963-garden-n20-4200.jpg, mw-1963-garden-n40-4200.jpg]
+    texture_bank: [mw-1963-garden-n10-4200.jpg, mw-1963-garden-n20-4200.jpg, mw-1963-garden-n40-4200.jpg]
+    heldout_other_issues: [mw-1961-ss-tools-n10.jpg, mw-1961-ss-tools-n20.jpg, mw-1961-ss-tools-n30.jpg, mw-1961-ss-tools-n40.jpg]
+    heldout_same_issue: [mw-1963-garden-n60-4200.jpg, mw-1963-garden-n70-4200.jpg]
+    different_publication: [wbell-1964-n181.jpg, wbell-1964-n150.jpg, wbell-1964-n100.jpg, wbell-1964-n120.jpg,
+      gallagher-1962-n10.jpg]
+  holdout_sources:
+  - {file: mw-1961-ss-tools-n10.jpg, url: 'https://archive.org/download/montgomery-ward-1961-spr-sum-catalog-tools/page/n10.jpg',
+    item: 'https://archive.org/details/montgomery-ward-1961-spr-sum-catalog-tools', license: 'Internet Archive item
+      marked Public Domain Mark 1.0 (https://creativecommons.org/publicdomain/mark/1.0/)', page_width_in: 8.5, date: '1961'}
+  - {file: mw-1961-ss-tools-n20.jpg, url: 'https://archive.org/download/montgomery-ward-1961-spr-sum-catalog-tools/page/n20.jpg',
+    item: 'https://archive.org/details/montgomery-ward-1961-spr-sum-catalog-tools', license: 'Internet Archive item
+      marked Public Domain Mark 1.0 (https://creativecommons.org/publicdomain/mark/1.0/)', page_width_in: 8.5, date: '1961'}
+  - {file: mw-1961-ss-tools-n30.jpg, url: 'https://archive.org/download/montgomery-ward-1961-spr-sum-catalog-tools/page/n30.jpg',
+    item: 'https://archive.org/details/montgomery-ward-1961-spr-sum-catalog-tools', license: 'Internet Archive item
+      marked Public Domain Mark 1.0 (https://creativecommons.org/publicdomain/mark/1.0/)', page_width_in: 8.5, date: '1961'}
+  - {file: mw-1961-ss-tools-n40.jpg, url: 'https://archive.org/download/montgomery-ward-1961-spr-sum-catalog-tools/page/n40.jpg',
+    item: 'https://archive.org/details/montgomery-ward-1961-spr-sum-catalog-tools', license: 'Internet Archive item
+      marked Public Domain Mark 1.0 (https://creativecommons.org/publicdomain/mark/1.0/)', page_width_in: 8.5, date: '1961'}
+  - {file: mw-1963-garden-n60-4200.jpg, url: 'https://archive.org/download/MontgomeryWard1963GardenCatalog/page/n60.jpg',
+    max_width: 4200, item: 'https://archive.org/details/MontgomeryWard1963GardenCatalog', license: 'Internet Archive
+      item marked Public Domain Mark 1.0 (https://creativecommons.org/publicdomain/mark/1.0/)', page_width_in: 8.3,
+    date: '1963'}
+  - {file: mw-1963-garden-n70-4200.jpg, url: 'https://archive.org/download/MontgomeryWard1963GardenCatalog/page/n70.jpg',
+    max_width: 4200, item: 'https://archive.org/details/MontgomeryWard1963GardenCatalog', license: 'Internet Archive
+      item marked Public Domain Mark 1.0 (https://creativecommons.org/publicdomain/mark/1.0/)', page_width_in: 8.3,
+    date: '1963'}
+  different_publication_sources:
+  - {file: wbell-1964-n181.jpg, url: 'https://archive.org/download/w-bell-department-store-1964/page/n181.jpg',
+    item: 'https://archive.org/details/w-bell-department-store-1964', license: 'Internet Archive item marked Public
+      Domain Mark 1.0 (https://creativecommons.org/publicdomain/mark/1.0/)', page_width_in: 8.5, date: '1964'}
+  - {file: wbell-1964-n150.jpg, url: 'https://archive.org/download/w-bell-department-store-1964/page/n150.jpg',
+    item: 'https://archive.org/details/w-bell-department-store-1964', license: 'Internet Archive item marked Public
+      Domain Mark 1.0 (https://creativecommons.org/publicdomain/mark/1.0/)', page_width_in: 8.5, date: '1964'}
+  - {file: wbell-1964-n100.jpg, url: 'https://archive.org/download/w-bell-department-store-1964/page/n100.jpg',
+    item: 'https://archive.org/details/w-bell-department-store-1964', license: 'Internet Archive item marked Public
+      Domain Mark 1.0 (https://creativecommons.org/publicdomain/mark/1.0/)', page_width_in: 8.5, date: '1964'}
+  - {file: wbell-1964-n120.jpg, url: 'https://archive.org/download/w-bell-department-store-1964/page/n120.jpg',
+    item: 'https://archive.org/details/w-bell-department-store-1964', license: 'Internet Archive item marked Public
+      Domain Mark 1.0 (https://creativecommons.org/publicdomain/mark/1.0/)', page_width_in: 8.5, date: '1964'}
+  - {file: gallagher-1962-n10.jpg, url: 'https://archive.org/download/helen-gallagher-foster-house-christmas-catalog-1962/page/n10.jpg',
+    item: 'https://archive.org/details/helen-gallagher-foster-house-christmas-catalog-1962', license: 'Internet
+      Archive item marked Public Domain Mark 1.0 (https://creativecommons.org/publicdomain/mark/1.0/)', page_width_in: 8.5,
+    date: '1962'}

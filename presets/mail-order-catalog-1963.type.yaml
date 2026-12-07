@@ -1,0 +1,63 @@
+# Typography and layout half of the preset (the print half is mail-order-catalog-1963.yaml, fitted by the core to
+# W. Bell & Co. 1964 catalogue pages: the references are 1964, not 1963).
+name: mail-order-catalog-1963
+aliases: [sears-catalog-1963, wards-catalog-1963, department-store-catalog-1964]
+description: General mail-order catalogue page, 1963; a grid of lettered item cells with order numbers and prices.
+references:
+  - id: catalogue-w-bell-1964-n181
+    note: "x-height 14 px, leading 23 px, rules 3 px, rounded boxes, justified, at about 260 px/in."
+    measured: {body_size_pt: 7.3, leading_pt: 6.4, category: condensed-gothic, display_category: geometric, justification: justified, corner: rounded}
+  - id: catalogue-fao-schwarz-1955-n18
+    note: "lettered items, grotesque body (0.50), condensed gothic heads."
+    measured: {category: grotesque, display_category: condensed-gothic}
+page: {width_in: 8.5, height_in: 11.0, dpi: 240, margins_in: {top: 0.45, right: 0.45, bottom: 0.55, left: 0.45}}
+grid: {columns: 3, gutter_pt: 10, column_rule_pt: 0}
+typography:
+  body: {category: geometric, font: Jost, size_pt: 7.1, leading_pt: 7.2, justification: justified, indent_em: 0, letter_spacing: 0.03em, weight: 540, space_runs: 0.2, space_tight: 0.001,
+         source: "type study (round 4): Montgomery Ward 1963 Garden Catalog body at ~500 dpi is a geometric sans (Spartan / Twentieth Century class): single-storey a, straight-tailed y, no slabs on i l r f; x-height 3.2-3.3 pt, set nearly solid; stem/x-height 0.271 with ink. Jost 540 measures 0.267 and breaks the scan's lines word for word (Jost 450 was 0.221: too light). Rejected: geometric slabs (Bree Serif 0.244 has a cursive y and slabs the scan lacks; Rokkitt 600 0.261, Kameron 500 0.247, Arvo 0.19/0.31 have double-storey a; Josefin Slab 700 sets far too wide)"}
+  ad: {category: geometric, font: Jost, size_pt: 7.1, leading_pt: 7.2, justification: justified, indent_em: 0, letter_spacing: 0.03em, weight: 540, source: "as the body"}
+  headline: {category: geometric, font: Jost, weight: 800, sizes_pt: [16, 24], caps: false, source: "Montgomery Ward 1963: heavy geometric item heads (Blueberries) and medium geometric caps section heads"}
+  subhead: {font: Besley, weight: 700}   # run-in bold slab lines (New, Improved Hybrid Varieties)
+  caption: {font: Jost, size_pt: 6.5, italic: false}
+  # blind test 5: one Futura on every page was grouped and called. The references set listings in a geometric text sans
+  # (Wards 1963 garden book: Spartan / Twentieth Century) or a light geometric slab (Wards 1961 tool pages: Memphis /
+  # Stymie Light, double-storey a), item names in a bold of either or a bold grotesque. One setting a page:
+  # [body, body weight, names/prices face, its weight, departments (empty: any)]. Weights are set so the printed stems
+  # (the core adds the ink spread) stay as thin as the references' at the blind-test crop size: heavier settings
+  # (League Spartan 420, Arvo 400, Jost 420+) printed "thick" strokes over 1-4 % of a column against the real 0.3 %.
+  # Futura (Jost) is out of the pool: blind test 5 grouped and called it.
+  # blind test 7: the reviewer still read the body as "Futura" whatever the face. The real crops it accepted show three
+  # text faces: a light geometric slab set open (Wards 1961 tools: "Conn. Belt Nos."), a condensed grotesque with bold
+  # caps run-ins (W. Bell 1964: "AMBASSADOR—This..."), a geometric sans (Wards 1963 garden). The geometric sans is
+  # now kept to garden pages. [body, weight, names face, weight, departments, extras]
+  catalog_faces:
+    - [Rokkitt, 340, Rokkitt, 600, [workshop, sport, hobby], {letter_spacing: 0.05em}]
+    - [Archivo Condensed, 420, Archivo Condensed, 760, [home, hobby, sport, workshop], {}]
+    - [Archivo Condensed, 400, Archivo Gothic, 760, [home, garden], {}]
+    - [League Spartan, 360, League Spartan, 600, [garden], {}]
+    - [Rokkitt, 380, Archivo Gothic, 700, [workshop, garden], {letter_spacing: 0.03em}]
+  small_ad: {category: geometric, body_font: Jost, display_font: Jost, size_pt: 6.8, leading_pt: 7.6, head_sizes_pt: [10, 12], head_caps: true, box_rule_pt: 0.6, corner: rounded, justification: justified}
+  classified: {font: Jost, size_pt: 6.0, leading_pt: 6.6, weight: 540}
+  section_names: [Garden Supplies, Seeds and Nursery Stock, Hobbies and Crafts, For the Home, Gifts for Every Occasion, Sporting Goods,
+                  Kitchen and Housewares, Farm and Workshop, Books and Patterns, Pets and Poultry Supplies]   # catalogue departments, not newspaper sections
+  running_head:
+    {font: League Spartan, size_pt: 12, template: "{SECTION_NAME}", rule: below,
+     variants: [{}, {template: "{SECTION_NAME}", rule: above}, {template_left: "{section_name}", template: "", template_right: "{page}"}]}
+  folio: {font: League Spartan, size_pt: 8, template_outer: "{page}", template_inner: "", template_centre: "PRICES ARE POSTPAID UNLESS NOTED", rule: above}
+  irregularity:   # estimated: catalogue offset from set type, between the measured magazine and newspaper values
+    {line_dy_pt: 0.08, line_dx_pt: 0.05, line_tilt_deg: 0.0, column_drift_deg: 0.0, word_space_em: 0.018, display_dy_em: 0.008, display_dx_em: 0.006,
+     paste_deg: 0.0, paste_shift_pt: 0.5, rule_play_pt: 0.4}   # blind test 7 (0061): tilt, drift and paste angles stepped single letters up a pixel mid-word at 7 pt ("wobbling on the baseline"); whole lines and blocks still move; paste_shift: blocks out of line (sd, pt); rule_play: box rules that don't quite meet
+  picture_tone: {gamma: 0.62, lift: 0.04}   # catalogue product photographs were retouched light: dark goods keep their detail
+  rules: {weight_pt: 0.45, box_pt: 0.75, corner: rounded, dash_pt: [3, 2]}
+layout:
+  kind: catalog
+  catalog_grid: [3, 3]
+  # page templates, drawn per page (blind test 6: five pages of one grid read as one design): grid (cells of picture
+  # and copy), collage (pictures over keyed columns, W. Bell 1964), dense (listing columns with section bars and
+  # inset pictures, Wards 1961 tools), feature (one big pictured item with a price box)
+  catalog_templates: {grid: 0.3, collage: 0.25, dense: 0.25, feature: 0.2}
+  slots: {think-small: cell, long-copy: half, headline-only: half, small-space: cell, coupon: cell, catalog: cell, manual: cell}
+  editorial_pictures: cut   # photo: halftones from the photo bank; cut: line cuts; both
+  neighbours: {editorial: 0.0, small_ads: 1.0, howto: 0.0, classified: 0.0, pictures: 1.0}
+  date: {year: 1963}
+  show_through: true

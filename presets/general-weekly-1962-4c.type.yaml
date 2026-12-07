@@ -1,0 +1,41 @@
+# Typography and layout half of the preset (the print half is general-weekly-1962-4c.yaml, fitted by the core to two
+# 1961 Photoplay colour ads: FITTED BUT NOT USABLE YET, its references disagree; see presets/SOURCES.md).
+# The typography references below are the host-library pages measured for type sizes, not the print references.
+# Sizes are in points at the printed page size. "measured" values come from paper_sim.typo on the reference
+# scans in hosts/ (converted with the page width of that scan); the rest are period conventions, marked "convention".
+name: general-weekly-1962-4c
+aliases: [life-1962-4c, picture-weekly-1962-4c, saturday-weekly-1962-4c]
+description: Large-format general-interest picture weekly, early 1960s, four-colour ads among three-column editorial.
+references:
+  - id: lifestyle-florida-wildlife-1962-06-n8
+    note: 1962 magazine body text and column grid (8.5 in page); x-height 36.7 px, leading 102.7 px at 561 px/in.
+    measured: {body_size_pt: 10.4, leading_pt: 13.2, column_width_pt: 177, gutter_pt: 13, justification: justified, category: oldstyle}
+  - id: weekly-sep-1924-01-26-n130
+    note: weekly column structure and display ads (earlier, same publication type).
+    measured: {body_size_pt: 8.6, leading_pt: 9.9, column_width_pt: 198, gutter_pt: 13.6, category: oldstyle}
+page: {width_in: 10.5, height_in: 13.5, dpi: 200, margins_in: {top: 0.55, right: 0.55, bottom: 0.7, left: 0.6}}
+grid: {columns: 3, gutter_pt: 14, column_rule_pt: 0}
+typography:
+  body: {category: transitional, font: Libre Baskerville, size_pt: 9.5, leading_pt: 12.0, justification: justified, indent_em: 1.0, source: "measured (FW 1962: 10.4/13.2) narrowed to the weekly's denser setting; convention"}
+  ad: {category: transitional, font: Libre Baskerville, size_pt: 10.5, leading_pt: 13.5, justification: flush-left, indent_em: 0, source: convention}
+  headline: {category: geometric, font: Jost, weight: 600, sizes_pt: [30, 42, 60], caps: false, source: "convention (bold geometric display of the period)"}
+  caption: {font: Libre Baskerville, size_pt: 8, italic: true}
+  small_ad: {category: grotesque, body_font: Libre Franklin, display_font: Libre Franklin, size_pt: 7.5, leading_pt: 8.8, head_sizes_pt: [12, 16], head_caps: true, box_rule_pt: 0.75, corner: square, justification: justified}
+  small_ad_faces:
+    - [Libre Franklin, Libre Franklin, 800, true]
+    - [Jost, Libre Franklin, 700, false]
+    - [Libre Bodoni, Libre Baskerville, 700, false]
+    - [Besley, Libre Baskerville, 800, false]
+  classified: {font: Libre Franklin, size_pt: 6.5, leading_pt: 7.2}
+  running_head: {font: Libre Baskerville, size_pt: 7, template: "{section_name}", template_left: "", template_right: "", rule: below}
+  folio: {font: Libre Baskerville, size_pt: 8, template_outer: "{page}", template_inner: "{month} {day}, {year}", rule: none}
+  irregularity:   # as the measured 1962 magazine page (Florida Wildlife)
+    {line_dy_pt: 0.045, line_dx_pt: 0.03, line_tilt_deg: 0.035, column_drift_deg: 0.02, word_space_em: 0.012, display_dy_em: 0.005, display_dx_em: 0.004,
+     paste_deg: 0.05, paste_shift_pt: 0.4, rule_play_pt: 0.3}   # paste-up: blocks off square (sd, deg) and out of line (sd, pt); box rules that don't quite meet
+  rules: {weight_pt: 0.5, box_pt: 0.75, corner: square, dash_pt: [3, 2]}
+layout:
+  slots: {think-small: full, long-copy: full, headline-only: full, small-space: small-space, coupon: quarter, catalog: quarter, manual: half}
+  editorial_pictures: photo   # photo: halftones from the photo bank; cut: line cuts; both
+  neighbours: {editorial: 0.75, small_ads: 0.2, howto: 0.1, classified: 0.0, pictures: 0.55}
+  date: {year: 1962}
+  show_through: true

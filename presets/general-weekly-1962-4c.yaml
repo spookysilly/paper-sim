@@ -1,0 +1,247 @@
+page: {width_in: 8.5, height_in: 11.321975218658892, dpi: 322.8235294117647, seed: 0}
+paper:
+  color: [0.9999999403953552, 0.9999999403953552, 0.9999999403953552]
+  yellowing: 0.0
+  edge_yellowing: 0.0
+  edge_yellowing_mm: 12.0
+  mottle: 0.0367284955888207
+  mottle_mm: 10.0
+  grain: 0.0
+  grain_mm: 0.06
+  fibres: 0.0
+  fibre_length_mm: 1.0
+  fibre_contrast: 0.05
+  foxing: 0.0
+  foxing_mm: 1.0
+  specks: 1.5303277706903664
+  speck_mm: 0.1139490489785809
+  speck_contrast: 0.27871920908073367
+  flecks: 0.0
+  fleck_contrast: 0.06967980227018342
+  shives: 0.00111950292543614
+  shive_mm: 0.8
+  speck_clustering: 0.6
+  hairs: 0.3
+  setoff: 0.05
+  show_through: 0.015
+  show_through_mm: 0.45
+  edge_wear: 0.0
+  creases: 0
+  crease_strength: 0.4
+  octave_mm: [0.0425, 0.085, 0.17, 0.34, 0.68, 1.36, 2.72]
+  octave_amp: [0.008084885042234202, 0.0018528031476862453, 0.00017431150419454776, 0.0001329079611897948, 0.0001329079611897948,
+    0.0001329079611897948, 0.0]
+  stock_colors: [0.9738621115684509, 0.9686207175254822, 0.9790895581245422, 0.9437999725341797, 0.9215606451034546,
+    0.8810293078422546, 0.8549018502235413, 0.8431373238563538, 0.8313725590705872, 0.9999998211860657, 0.9372549653053284,
+    0.8235294222831726]
+  stock_spread: 0.7
+  toning: 0.03
+  age_variation: 0.5
+  texture_bank: general-weekly-1962-4c
+  texture_bank_mix: 1.0
+press:
+  process: process
+  screening: am
+  lpi: 90.9233639515148
+  angles: {K: 44.10818975140975, C: 18.05172356006822, M: 72.6827327891552, Y: 89.10818975140975, S: 15.0}
+  dot_shape: elliptical
+  fm_dot_um: 30.0
+  dot_gain: 0.05
+  dot_roughness_um: 4.0
+  dot_blur_um: 0.0
+  min_dot: 0.0
+  shadow_plug: 0.0
+  grid_drift: 0.0
+  dot_noise: 0.0
+  gain_compensation: 0.6
+  ink_spread_um: 10.0
+  ink_colors:
+    K: [0.012920000590384007, 0.012920000590384007, 0.012920000590384007]
+    C: [0.2014448046684265, 0.19728964567184448, 0.2137058675289154]
+    M: [0.1023392602801323, 0.09880032390356064, 0.11106697469949722]
+    Y: [0.9906653761863708, 0.9631542563438416, 0.7295042276382446]
+    S: [0.8, 0.18, 0.15]
+  ink_density: {K: 1.0, C: 1.0, M: 1.0, Y: 1.0, S: 1.0}
+  density_variation: 0.05
+  ink_grain: 0.0
+  density_variation_mm: 35.0
+  starvation: 0.0
+  starvation_dir: y
+  misregistration_um:
+    K: [0.0, 0.0]
+    C: [0.0004658717130432732, -0.00559424048471195]
+    M: [0.0, 0.0]
+    Y: [0.0006649170054595255, -0.021084941235563034]
+    S: [0.0, 0.0]
+  slur_um: 0.0
+  slur_angle_deg: 90.0
+type: {edge_roughness_um: 6.0, bleed_um: 6.0, inking_variation: 0.06, squash_halo: 0.0, baseline_wobble_um: 0.0,
+  film_density: 0.7862057685852051, solid_density: 1.0, weight_um: 2.1586179862605377, impression_um: 17.01616562844489,
+  impression_ink: 0.34032331256889786, breaks: 0.05, fill_in: 0.0, ghost: 0.0, ghost_mm: 0.35, riding: 0.05, edge_variation: 0.5,
+  damage: 0.0, wander_um: 0.0, solid_mottle: 0.0, pinholes: 0.0, tint_offset_um: 0.0, tint_unevenness: 0.0}
+photo: {grain: 0.04, grain_um: 25.0, contrast: 1.0, gamma: 0.8, highlight_rolloff: 0.8910351371765144, black_floor: 0.38756447307765485,
+  softness_mm: 0.04, vignette: 0.08}
+scan:
+  noise: 0.002
+  noise_px: 0.7
+  chroma_noise: 0.4
+  blur_um: 20.17176102787231
+  skew_deg: 0.0
+  lighting_falloff: 0.19877277108846608
+  lighting_angle_deg: 30.0
+  gutter: none
+  gutter_depth: 0.0
+  gutter_mm: 20.0
+  curl_mm: 0.0
+  black_level: 0.0
+  white_level: 0.985
+  banding: 0.012
+  focus_variation: 0.2
+  edge_shade: 0.12
+  edge_shade_mm: 10.0
+  exposure_jitter: 0.015
+  wb_jitter: 0.012
+  jpeg_choices: [75, 90]
+  white_balance: [1.0, 1.0, 1.0]
+  jpeg_quality: 75
+  grey: false
+name: general-weekly-1962-4c
+aliases: [life-1962-4c, general-weekly-4c, colour-weekly-1962]
+meta:
+  description: 'Ad page of an early-1960s colour fan/general magazine on coated stock (process colour, fine screen).
+    Fitted to three 1961 Photoplay pages (February, November, December issues); March and April 1961 pages are held
+    out; a 1964 LIFE ad is the different-publication check. Photoplay is a monthly: no public-domain high-resolution
+    LIFE pages were found to fit to. Fitted ruling: 91 lpi at 323 dpi.'
+  sources:
+  - {file: photoplay-1961-02-cutex.jpg, url: 'https://upload.wikimedia.org/wikipedia/commons/3/34/Even_a_peacock_could_envy_colors_by_CUTEX%2C_1961.jpg',
+    item: 'https://commons.wikimedia.org/wiki/File:Even_a_peacock_could_envy_colors_by_CUTEX,_1961.jpg', license: 'Public
+      domain as tagged on Wikimedia Commons (Photoplay, February 1961)', date: 1961-02}
+  - {file: photoplay-1961-12-hudnut.jpg, url: 'https://upload.wikimedia.org/wikipedia/commons/a/a5/Fashion_%27Quick%27_by_Richard_Hudnut%2C_1961.jpg',
+    item: 'https://commons.wikimedia.org/wiki/File:Fashion_%27Quick%27_by_Richard_Hudnut,_1961.jpg', license: 'Public
+      domain as tagged on Wikimedia Commons (Photoplay, December 1961)', date: 1961-12}
+  - {file: photoplay-1961-11-maidenform-girdle.jpg, url: 'https://upload.wikimedia.org/wikipedia/commons/3/37/Toni_Owen%27s_dreams_begin_with_a_maidenform_girdle%2C_1961.jpg',
+    item: 'https://commons.wikimedia.org/wiki/File:Toni_Owen%27s_dreams_begin_with_a_maidenform_girdle,_1961.jpg',
+    license: 'Public domain as tagged on Wikimedia Commons (Photoplay, November 1961)', date: 1961-11}
+  fitted: '2026-12-06'
+  refstats: [refstats/general-weekly-1962-4c/photoplay-1961-02-cutex@1.json, refstats/general-weekly-1962-4c/photoplay-1961-02-cutex@0.5.json,
+    refstats/general-weekly-1962-4c/photoplay-1961-02-cutex@0.33.json, refstats/general-weekly-1962-4c/photoplay-1961-12-hudnut@1.json,
+    refstats/general-weekly-1962-4c/photoplay-1961-12-hudnut@0.5.json, refstats/general-weekly-1962-4c/photoplay-1961-12-hudnut@0.33.json,
+    refstats/general-weekly-1962-4c/photoplay-1961-11-maidenform-girdle@1.json, refstats/general-weekly-1962-4c/photoplay-1961-11-maidenform-girdle@0.5.json,
+    refstats/general-weekly-1962-4c/photoplay-1961-11-maidenform-girdle@0.33.json]
+  refstats_category: [refstats/general-weekly-1962-4c/other/life-1964-quaker@1.json, refstats/general-weekly-1962-4c/other/life-1964-quaker@0.5.json,
+    refstats/general-weekly-1962-4c/other/life-1964-quaker@0.33.json]
+  texture_bank: banks/general-weekly-1962-4c.npz
+  fit:
+    direct: [page.dpi, press.lpi, press.ink_colors]
+    fitted:
+      paper.color: [0.9999999403953552, 0.9999999403953552, 0.9999999403953552]
+      press.ink_density.K: 1.0
+      paper.grain: 0.0
+      paper.texture_bank_mix: 1.0
+      paper.mottle: 0.0367284955888207
+      scan.lighting_falloff: 0.19877277108846608
+      press.dot_blur_um: 0.0
+      photo.black_floor: 0.38756447307765485
+      photo.highlight_rolloff: 0.8910351371765144
+      photo.gamma: 0.8
+      type.inking_variation: 0.06
+      type.edge_roughness_um: 6.0
+      type.bleed_um: 6.0
+      scan.noise: 0.002
+      scan.blur_um: 20.17176102787231
+      type.film_density: 0.7862057685852051
+      type.weight_um: 2.1586179862605377
+      type.impression_ink: 0.34032331256889786
+      type.impression_um: 17.01616562844489
+      paper.specks: 1.5303277706903664
+      paper.flecks: 0.0
+      paper.shives: 0.00111950292543614
+      paper.speck_contrast: 0.27871920908073367
+    font_for_validation: LibreBaskerville[wght].ttf
+  realism:
+    real_vs_real: [0.536, 0.595, 0.273]
+    clean_digital: 0.003
+    generated: 0.371
+    generated_warnings: ['paper_color: paper colour differs ([93.6, -0.5, 0.4] vs [97.1, 1.4, -1.7] Lab) (sub-score
+        0.43)', 'paper_spectrum: paper texture/noise spectrum differs (sub-score 0.13)', 'screen_angle: screen angles
+        differ (sub-score 0.00)', 'picture_tone: picture_tone (sub-score 0.11)', 'paper_bands: paper_bands (sub-score
+        0.21)', 'glyph_scatter: letter-to-letter darkness varies differently (type.impression_ink, type.impression_um)
+        (sub-score 0.24)', 'paper_specks: specks and flecks in the sheet differ (paper.specks, paper.flecks) (sub-score
+        0.25)', 'impression_levels: darkness varies at the wrong level (line / word / letter: type.impression_um
+        and its fields) (sub-score 0.38)']
+  validation:
+    fitted_real_leave_one_out: [0.536, 0.595, 0.273]
+    heldout_same_publication:
+      photoplay-1961-03-dee-darin.jpg:
+        score: 0.209
+        dpi: 160
+        matched_ref_dpi: [154, 161, 162]
+        license: Public domain as tagged on Wikimedia Commons (Photoplay, March 1961 cover)
+        url: https://upload.wikimedia.org/wikipedia/commons/9/90/Sandra_Dee_%26_Bobby_Darin%2C_Photoplay_March_1961.jpg
+      photoplay-1961-04-maidenform-bra.jpg:
+        score: 0.312
+        dpi: 154
+        matched_ref_dpi: [154, 161, 162]
+        license: Public domain as tagged on Wikimedia Commons (Photoplay, April 1961)
+        url: https://upload.wikimedia.org/wikipedia/commons/2/22/I_dreamed_I_walked_a_tightrope_in_my_maidenform_bra%2C_1961.jpg
+    different_publication:
+      life-1964-quaker.jpg:
+        score: 0.024
+        dpi: 146
+        matched_ref_dpi: [154, 161, 162]
+        license: Public domain as tagged on Wikimedia Commons (from Flickr 16314634945)
+        url: https://upload.wikimedia.org/wikipedia/commons/c/cb/1964_Quaker_state_life_magazine_ad.jpg
+    heldout_same_issue:
+      photoplay-1961-12-samsonite.jpg:
+        score: 0.66
+        dpi: 161
+        matched_ref_dpi: [154, 161, 162]
+        license: Public domain as tagged on Wikimedia Commons (Photoplay, December 1961)
+        url: https://upload.wikimedia.org/wikipedia/commons/6/67/Samsonite_Silhouette_Hat_Box%2C_1961.jpg
+      photoplay-1961-11-kotex.jpg:
+        score: 0.112
+        dpi: 163
+        matched_ref_dpi: [154, 161, 162]
+        license: Public domain as tagged on Wikimedia Commons (Photoplay, November 1961)
+        url: https://upload.wikimedia.org/wikipedia/commons/b/b4/A_new_Kotex_super_napkin_for_extra_protection%2C_1961.jpg
+    generated: 0.371
+    generated_with_artwork: 0.539
+    generated_vs_heldout_refs: 0.152
+    heldout_vs_fitted_refs_mean: 0.261
+    stages_off_paper_scan: 0.05
+    generated_preview_900px:
+      score: 0.158
+      partial: true
+      dpi: 79
+      not_scorable: [type_tone, edge_width, type_spectrum, screen_period, screen_angle, lighting, paper_mottle,
+        picture_tone, edge_spread, paper_bands, type_core, glyph_scatter, stroke_width, paper_specks, impression_levels]
+    clean_digital: 0.003
+  pages:
+    fitting: [photoplay-1961-02-cutex.jpg, photoplay-1961-12-hudnut.jpg, photoplay-1961-11-maidenform-girdle.jpg]
+    texture_bank: [photoplay-1961-02-cutex.jpg, photoplay-1961-12-hudnut.jpg, photoplay-1961-11-maidenform-girdle.jpg]
+    heldout_other_issues: [photoplay-1961-03-dee-darin.jpg, photoplay-1961-04-maidenform-bra.jpg]
+    heldout_same_issue: [photoplay-1961-12-samsonite.jpg, photoplay-1961-11-kotex.jpg]
+    different_publication: [life-1964-quaker.jpg]
+  holdout_sources:
+  - {file: photoplay-1961-03-dee-darin.jpg, url: 'https://upload.wikimedia.org/wikipedia/commons/9/90/Sandra_Dee_%26_Bobby_Darin%2C_Photoplay_March_1961.jpg',
+    item: 'https://commons.wikimedia.org/wiki/File:Sandra_Dee_%26_Bobby_Darin,_Photoplay_March_1961.jpg', license: 'Public
+      domain as tagged on Wikimedia Commons (Photoplay, March 1961 cover)', page_width_in: 8.5, date: 1961-03}
+  - {file: photoplay-1961-04-maidenform-bra.jpg, url: 'https://upload.wikimedia.org/wikipedia/commons/2/22/I_dreamed_I_walked_a_tightrope_in_my_maidenform_bra%2C_1961.jpg',
+    item: 'https://commons.wikimedia.org/wiki/File:I_dreamed_I_walked_a_tightrope_in_my_maidenform_bra,_1961.jpg',
+    license: 'Public domain as tagged on Wikimedia Commons (Photoplay, April 1961)', page_width_in: 8.5, date: 1961-04}
+  - {file: photoplay-1961-12-samsonite.jpg, url: 'https://upload.wikimedia.org/wikipedia/commons/6/67/Samsonite_Silhouette_Hat_Box%2C_1961.jpg',
+    item: 'https://commons.wikimedia.org/wiki/File:Samsonite_Silhouette_Hat_Box,_1961.jpg', license: 'Public domain
+      as tagged on Wikimedia Commons (Photoplay, December 1961)', page_width_in: 8.5, date: 1961-12}
+  - {file: photoplay-1961-11-kotex.jpg, url: 'https://upload.wikimedia.org/wikipedia/commons/b/b4/A_new_Kotex_super_napkin_for_extra_protection%2C_1961.jpg',
+    item: 'https://commons.wikimedia.org/wiki/File:A_new_Kotex_super_napkin_for_extra_protection,_1961.jpg', license: 'Public
+      domain as tagged on Wikimedia Commons (Photoplay, November 1961)', page_width_in: 8.5, date: 1961-11}
+  different_publication_sources:
+  - {file: life-1964-quaker.jpg, url: 'https://upload.wikimedia.org/wikipedia/commons/c/cb/1964_Quaker_state_life_magazine_ad.jpg',
+    item: 'https://commons.wikimedia.org/wiki/File:1964_Quaker_state_life_magazine_ad.jpg', license: Public domain
+      as tagged on Wikimedia Commons (from Flickr 16314634945), page_width_in: 10.5, date: '1964'}
+  usable: false
+  not_usable_reason: 'its fitted pages disagree with each other (leave-one-out 0.34-0.86) and generated pages score
+    below every real page; needs 3-4 high-resolution (>= 300 dpi) full-colour pages from one early-1960s general
+    magazine, which were not found under a public-domain/CC0 statement (searched again Dec 2026: Internet Archive
+    magazine_rack and 1960-63 magazine uploads, Wikimedia Commons, Library of Congress; Internet Archive LIFE 1960s
+    uploads carry a public-domain mark that is not correct, so they were not used)'

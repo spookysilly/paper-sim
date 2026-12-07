@@ -1,0 +1,229 @@
+page: {width_in: 8.5, height_in: 11.676874999999999, dpi: 376.47058823529414, seed: 0}
+paper:
+  color: [0.9500474333763123, 0.9461488127708435, 0.8354464173316956]
+  yellowing: 0.0
+  edge_yellowing: 0.0
+  edge_yellowing_mm: 12.0
+  mottle: 0.02021343639109002
+  mottle_mm: 10.0
+  grain: 0.0
+  grain_mm: 0.06
+  fibres: 0.2
+  fibre_length_mm: 1.0
+  fibre_contrast: 0.02
+  foxing: 0.0
+  foxing_mm: 1.0
+  specks: 0.9036847721905406
+  speck_mm: 0.09541522128635975
+  speck_contrast: 0.4758584575873976
+  flecks: 4.5442911357936
+  fleck_contrast: 0.1189646143968494
+  shives: 0.0
+  shive_mm: 0.8
+  speck_clustering: 0.6
+  hairs: 0.3
+  setoff: 0.05
+  show_through: 0.03
+  show_through_mm: 0.45
+  edge_wear: 0.0
+  creases: 0
+  crease_strength: 0.4
+  octave_mm: [0.0425, 0.085, 0.17, 0.34, 0.68, 1.36, 2.72]
+  octave_amp: [0.0003848262894135044, 0.001746534235373841, 0.004421556437351518, 0.002413069474406755, 0.001447735689742091,
+    0.002076019986253484, 0.0]
+  stock_colors: [0.9168885946273804, 0.9184262752532959, 0.8235321044921875, 0.8941175937652588, 0.8745098114013672,
+    0.7450979948043823, 0.9058822989463806, 0.9098039269447327, 0.8784313201904297]
+  stock_spread: 0.7
+  toning: 0.03
+  age_variation: 0.5
+  texture_bank: literary-weekly-1960-bw
+  texture_bank_mix: 0.7798233941042743
+press:
+  process: bw
+  screening: am
+  lpi: 101.22022819178238
+  angles: {K: 43.39626808839486, C: 15.0, M: 75.0, Y: 0.0, S: 15.0}
+  dot_shape: round
+  fm_dot_um: 30.0
+  dot_gain: 0.05
+  dot_roughness_um: 25.0
+  dot_blur_um: 0.0
+  min_dot: 0.03
+  shadow_plug: 0.06
+  grid_drift: 0.25
+  dot_noise: 0.08
+  gain_compensation: 0.6
+  ink_spread_um: 10.0
+  ink_colors:
+    K: [0.29104340076446533, 0.30385589599609375, 0.2904382646083832]
+    C: [0.0, 0.58, 0.84]
+    M: [0.84, 0.13, 0.45]
+    Y: [0.98, 0.86, 0.1]
+    S: [0.8, 0.18, 0.15]
+  ink_density: {K: 0.6705514691547497, C: 1.0, M: 1.0, Y: 1.0, S: 1.0}
+  density_variation: 0.12
+  ink_grain: 0.15
+  density_variation_mm: 12.0
+  starvation: 0.0
+  starvation_dir: y
+  misregistration_um:
+    K: [0.0, 0.0]
+    C: [0.0, 0.0]
+    M: [0.0, 0.0]
+    Y: [0.0, 0.0]
+    S: [0.0, 0.0]
+  slur_um: 0.0
+  slur_angle_deg: 90.0
+type: {edge_roughness_um: 6.0, bleed_um: 6.0, inking_variation: 0.04, squash_halo: 0.0, baseline_wobble_um: 5.0,
+  film_density: 1.2932144403457642, solid_density: 1.0, weight_um: 30.0, impression_um: 1.321299698004996, impression_ink: 0.02642599396009992,
+  breaks: 0.04, fill_in: 0.03, ghost: 0.0, ghost_mm: 0.35, riding: 0.05, edge_variation: 0.5, damage: 0.2, wander_um: 4.0,
+  solid_mottle: 0.08, pinholes: 4.0, tint_offset_um: 40.0, tint_unevenness: 0.1}
+photo: {grain: 0.01, grain_um: 25.0, contrast: 1.0, gamma: 0.8, highlight_rolloff: 0.0, black_floor: 0.05813377046585089,
+  softness_mm: 0.04, vignette: 0.08}
+scan:
+  noise: 0.00098013967507188
+  noise_px: 0.7
+  chroma_noise: 0.4
+  blur_um: 57.384553958003075
+  skew_deg: 0.0
+  lighting_falloff: 0.06530033025850225
+  lighting_angle_deg: 30.0
+  gutter: none
+  gutter_depth: 0.0
+  gutter_mm: 20.0
+  curl_mm: 0.0
+  black_level: 0.0
+  white_level: 0.985
+  banding: 0.012
+  focus_variation: 0.3
+  edge_shade: 0.12
+  edge_shade_mm: 10.0
+  exposure_jitter: 0.015
+  wb_jitter: 0.012
+  jpeg_choices: [75, 95]
+  white_balance: [1.0, 1.0, 1.0]
+  jpeg_quality: 95
+  grey: false
+name: literary-weekly-1960-bw
+aliases: [newyorker-1960-bw, literary-1960-bw, bw-magazine-1960]
+meta:
+  description: 'Black-and-white editorial magazine page of 1960-64: fine black halftones on smooth uncoated stock,
+    crisp serif text. Fitted to Florida Wildlife pages (a stand-in: no public-domain scans of the New Yorker were
+    found). Fitted ruling: 101 lpi at 376 dpi.'
+  sources:
+  - {file: fw-1960-11-n22.jpg, url: 'https://archive.org/download/floridawildlife11-1960/page/n22.jpg', max_width: 3200,
+    item: 'https://archive.org/details/floridawildlife11-1960', license: 'Internet Archive item marked Public Domain
+      Mark 1.0 (https://creativecommons.org/publicdomain/mark/1.0/)', date: 1960-11}
+  - {file: fw-1962-06-n8.jpg, url: 'https://archive.org/download/floridawildlife06-1962/page/n8.jpg', max_width: 3200,
+    item: 'https://archive.org/details/floridawildlife06-1962', license: 'Internet Archive item marked Public Domain
+      Mark 1.0 (https://creativecommons.org/publicdomain/mark/1.0/)', date: 1962-06}
+  - {file: fw-1964-02-n17.jpg, url: 'https://archive.org/download/floridawildlife02-1964/page/n17.jpg', max_width: 3200,
+    item: 'https://archive.org/details/floridawildlife02-1964', license: 'Internet Archive item marked Public Domain
+      Mark 1.0 (https://creativecommons.org/publicdomain/mark/1.0/)', date: 1964-02}
+  fitted: '2026-12-06'
+  refstats: [refstats/literary-weekly-1960-bw/fw-1960-11-n22@1.json, refstats/literary-weekly-1960-bw/fw-1960-11-n22@0.5.json,
+    refstats/literary-weekly-1960-bw/fw-1960-11-n22@0.33.json, refstats/literary-weekly-1960-bw/fw-1962-06-n8@1.json,
+    refstats/literary-weekly-1960-bw/fw-1962-06-n8@0.5.json, refstats/literary-weekly-1960-bw/fw-1962-06-n8@0.33.json,
+    refstats/literary-weekly-1960-bw/fw-1964-02-n17@1.json, refstats/literary-weekly-1960-bw/fw-1964-02-n17@0.5.json,
+    refstats/literary-weekly-1960-bw/fw-1964-02-n17@0.33.json]
+  refstats_category: [refstats/literary-weekly-1960-bw/other/illio-1960-p87@1.json, refstats/literary-weekly-1960-bw/other/illio-1960-p87@0.5.json,
+    refstats/literary-weekly-1960-bw/other/illio-1960-p87@0.33.json]
+  texture_bank: banks/literary-weekly-1960-bw.npz
+  fit:
+    direct: [page.dpi, press.lpi, press.ink_colors]
+    fitted:
+      paper.color: [0.9500474333763123, 0.9461488127708435, 0.8354464173316956]
+      press.ink_density.K: 0.6705514691547497
+      paper.grain: 0.0
+      paper.texture_bank_mix: 0.7798233941042743
+      paper.mottle: 0.02021343639109002
+      scan.lighting_falloff: 0.06530033025850225
+      press.dot_blur_um: 0.0
+      photo.black_floor: 0.05813377046585089
+      photo.highlight_rolloff: 0.0
+      photo.gamma: 0.8
+      type.inking_variation: 0.04
+      type.edge_roughness_um: 6.0
+      type.bleed_um: 6.0
+      scan.noise: 0.00098013967507188
+      scan.blur_um: 57.384553958003075
+      type.film_density: 1.2932144403457642
+      type.weight_um: 30.0
+      type.impression_ink: 0.02642599396009992
+      type.impression_um: 1.321299698004996
+      paper.specks: 0.9036847721905406
+      paper.flecks: 4.5442911357936
+      paper.shives: 0.0
+      paper.speck_contrast: 0.4758584575873976
+    font_for_validation: texgyreschola-regular.otf
+  realism:
+    real_vs_real: [0.903, 0.859, 0.697]
+    clean_digital: 0.002
+    generated: 0.776
+    generated_warnings: ['picture_tone: picture_tone (sub-score 0.31)', 'paper_specks: specks and flecks in the
+        sheet differ (paper.specks, paper.flecks) (sub-score 0.22)', 'impression_levels: darkness varies at the
+        wrong level (line / word / letter: type.impression_um and its fields) (sub-score 0.29)']
+  validation:
+    fitted_real_leave_one_out: [0.903, 0.859, 0.697]
+    heldout_same_publication:
+      fw-1961-03-n10.jpg:
+        score: 0.824
+        dpi: 376
+        matched_ref_dpi: [376, 376, 376]
+        license: Internet Archive item marked Public Domain Mark 1.0 (https://creativecommons.org/publicdomain/mark/1.0/)
+        url: https://archive.org/download/floridawildlife03-1961/page/n10.jpg
+      fw-1963-01-n10.jpg:
+        score: 0.855
+        dpi: 376
+        matched_ref_dpi: [376, 376, 376]
+        license: Internet Archive item marked Public Domain Mark 1.0 (https://creativecommons.org/publicdomain/mark/1.0/)
+        url: https://archive.org/download/floridawildlife01-1963/page/n10.jpg
+    different_publication:
+      illio-1960-p87.jpg:
+        score: 0.185
+        dpi: 303
+        matched_ref_dpi: [376, 376, 376]
+        license: Public domain as tagged on Wikimedia Commons (Illio 1960 yearbook; Internet Archive Book Images,
+          no known copyright restrictions)
+        url: https://upload.wikimedia.org/wikipedia/commons/1/11/Remember_to_order_the_Pepsi%2C_1960.jpg
+    heldout_same_issue:
+      fw-1960-11-n10.jpg:
+        score: 0.74
+        dpi: 376
+        matched_ref_dpi: [376, 376, 376]
+        license: Internet Archive item marked Public Domain Mark 1.0 (https://creativecommons.org/publicdomain/mark/1.0/)
+        url: https://archive.org/download/floridawildlife11-1960/page/n10.jpg
+    generated: 0.776
+    generated_with_artwork: 0.775
+    generated_vs_heldout_refs: 0.916
+    heldout_vs_fitted_refs_mean: 0.839
+    stages_off_paper_scan: 0.159
+    generated_preview_900px:
+      score: 0.37
+      partial: true
+      dpi: 77
+      not_scorable: [type_tone, edge_width, type_spectrum, screen_period, screen_angle, chroma, lighting, paper_mottle,
+        picture_tone, edge_spread, paper_bands, type_core, glyph_scatter, stroke_width, paper_specks, impression_levels]
+    clean_digital: 0.002
+  pages:
+    fitting: [fw-1960-11-n22.jpg, fw-1962-06-n8.jpg, fw-1964-02-n17.jpg]
+    texture_bank: [fw-1960-11-n22.jpg, fw-1962-06-n8.jpg, fw-1964-02-n17.jpg]
+    heldout_other_issues: [fw-1961-03-n10.jpg, fw-1963-01-n10.jpg]
+    heldout_same_issue: [fw-1960-11-n10.jpg]
+    different_publication: [illio-1960-p87.jpg]
+  holdout_sources:
+  - {file: fw-1961-03-n10.jpg, url: 'https://archive.org/download/floridawildlife03-1961/page/n10.jpg', max_width: 3200,
+    item: 'https://archive.org/details/floridawildlife03-1961', license: 'Internet Archive item marked Public Domain
+      Mark 1.0 (https://creativecommons.org/publicdomain/mark/1.0/)', page_width_in: 8.5, date: 1961-03}
+  - {file: fw-1963-01-n10.jpg, url: 'https://archive.org/download/floridawildlife01-1963/page/n10.jpg', max_width: 3200,
+    item: 'https://archive.org/details/floridawildlife01-1963', license: 'Internet Archive item marked Public Domain
+      Mark 1.0 (https://creativecommons.org/publicdomain/mark/1.0/)', page_width_in: 8.5, date: 1963-01}
+  - {file: fw-1960-11-n10.jpg, url: 'https://archive.org/download/floridawildlife11-1960/page/n10.jpg', max_width: 3200,
+    item: 'https://archive.org/details/floridawildlife11-1960', license: 'Internet Archive item marked Public Domain
+      Mark 1.0 (https://creativecommons.org/publicdomain/mark/1.0/)', page_width_in: 8.5, date: 1960-11}
+  different_publication_sources:
+  - {file: illio-1960-p87.jpg, url: 'https://upload.wikimedia.org/wikipedia/commons/1/11/Remember_to_order_the_Pepsi%2C_1960.jpg',
+    item: 'https://commons.wikimedia.org/wiki/File:Remember_to_order_the_Pepsi,_1960.jpg', license: 'Public domain
+      as tagged on Wikimedia Commons (Illio 1960 yearbook; Internet Archive Book Images, no known copyright restrictions)',
+    page_width_in: 9.0, date: '1960'}
+  usable: true

@@ -1,0 +1,12 @@
+# A generic think-small ad (product high in a lot of white, short flush headline, three short columns, mark).
+id: one-thing
+archetype: think-small
+headline: "It only does one thing."
+body:
+  - It won't tell the time. It doesn't play records. It has no opinion about the weather.
+  - It is a desk lamp, and it puts light on the page you are reading, exactly where you want it, and nowhere else.
+  - The arm folds flat. The shade stays cool. The switch is where your hand expects it to be.
+  - That's all. We think it's enough.
+mark: THE MAKER
+image: { file: lamp.png, treatment: cutout, scale: 1.0 }
+layout_notes: Product small and high in a lot of white; the copy at the foot of the page.

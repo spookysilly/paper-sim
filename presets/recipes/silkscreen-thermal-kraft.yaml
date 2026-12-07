@@ -1,0 +1,65 @@
+name: silkscreen-thermal-kraft
+description: >-
+  Three-layer opaque posterized silkscreen (Charcoal, Vermilion, and Opaque Cream) pulled
+  through coarse 52 LPI woven mesh with squeegee streaks and thick raised ink onto brown
+  kraft cardstock, then run under a worn thermal printhead adding horizontal heat banding
+  and vertical nozzle dropout streaks.
+type_preset: literary-weekly-1960-bw
+dpi: 300.0
+seed: 0
+steps:
+  - substrate:
+      color: [0.76, 0.65, 0.50]
+      yellowing: 0.08
+      edge_yellowing: 0.06
+      grain: 0.055
+      fibres: 0.65
+      specks: 0.55
+      mottle: 0.045
+      flecks: 0.15
+      hairs: 0.12
+      toning: 0.015
+  - separate:
+      mode: posterize
+      paper_threshold: 0.96
+      underbase_trap: true
+      layers:
+        - name: charcoal
+          color: [0.09, 0.09, 0.10]
+          opacity: 0.97
+        - name: vermilion
+          color: [0.86, 0.20, 0.14]
+          opacity: 0.96
+        - name: cream
+          color: [0.96, 0.92, 0.80]
+          opacity: 0.95
+  - transfer:
+      mesh_tooth:
+        lpi: 52.0
+        roughness: 0.45
+        squeegee_streaks: 0.22
+        squeegee_angle_deg: 90.0
+      misregister:
+        offsets_um:
+          charcoal: [0.0, 0.0]
+          vermilion: [145.0, -95.0]
+          cream: [-120.0, 110.0]
+  - deposit:
+      mode: opaque
+      ink_thickness: 0.45
+      light_angle_deg: 135.0
+      paper_tooth: 0.10
+  - sheet_fx:
+      thermal_head:
+        heat_banding: 0.65
+        nozzle_streaks: 0.55
+        fade: 0.16
+        dot_px: 2.5
+  - sheet_fx:
+      scan:
+        blur_um: 10.0
+        noise: 0.004
+        noise_px: 0.7
+        chroma_noise: 0.18
+        lighting_falloff: 0.04
+        edge_shade: 0.04

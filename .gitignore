@@ -1,0 +1,18 @@
+# Rust build outputs
+rust/target/
+studio/target/
+
+# Managed runs scratch store & intermediate artifacts
+.papel/
+.paper-sim/
+*.work/
+*.seam/
+*.cells/
+
+# Generated outputs, benchmarks, and downloaded caches
+benchmarks/out/
+benchmarks/layers/
+fonts/
+
+# Leftover local virtualenvs (if any)
+.venv/

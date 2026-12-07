@@ -1,0 +1,40 @@
+[package]
+name = "papel-studio"
+version = "0.1.0"
+edition = "2024"
+description = "Native Rune desktop gallery and live print parameter studio for papel"
+
+[[bin]]
+name = "papel-studio"
+path = "src/main.rs"
+
+[dependencies]
+papel = { path = "../rust" }
+rune = { git = "https://github.com/anomalyco/rune", rev = "f283329b6dccddb8ba5f14e410a44761e273191f", features = ["tooling"] }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "f283329b6dccddb8ba5f14e410a44761e273191f", default-features = false }
+clap = { version = "4.5", features = ["derive"] }
+anyhow = "1.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.release]
+opt-level = 3
+codegen-units = 16
+incremental = true
+
+[patch.crates-io]
+winit = { git = "https://github.com/anomalyco/rune", rev = "f283329b6dccddb8ba5f14e410a44761e273191f" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "f283329b6dccddb8ba5f14e410a44761e273191f" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "f283329b6dccddb8ba5f14e410a44761e273191f" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "f283329b6dccddb8ba5f14e410a44761e273191f" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "f283329b6dccddb8ba5f14e410a44761e273191f" }
+accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "f283329b6dccddb8ba5f14e410a44761e273191f" }
+accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "f283329b6dccddb8ba5f14e410a44761e273191f" }
+accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "f283329b6dccddb8ba5f14e410a44761e273191f" }
+accesskit_unix = { git = "https://github.com/anomalyco/rune", rev = "f283329b6dccddb8ba5f14e410a44761e273191f" }

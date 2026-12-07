@@ -1,0 +1,14 @@
+# Example multi-idea list for rendering or sweeping across presets with `papel`, e.g.:
+#   papel render examples/specs/lost-cat.yaml --preset newspaper-1961 --seed 4
+#   papel sweep examples/specs/lost-cat.yaml --preset newspaper-1961 --param seed=1,2,4
+presets: [newspaper-1961, science-mechanics-1960-backpage]
+defaults: { seed: 4 }
+ideas:
+  - spec: specs/lost-cat.yaml
+  - id: town-pump
+    archetype: small-space
+    headline: Public Notice
+    body:
+      - The town pump on Mill Road will be closed for repairs from Monday the 9th through Thursday the 12th.
+      - Residents are asked to draw water from the hydrant at the fire house in the meantime.
+    signoff: By order of the Village Council

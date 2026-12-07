@@ -1,0 +1,66 @@
+name: cmyk-letterpress-deboss
+description: >-
+  Four-color Ben-Day CMYK halftone print (52 LPI round rosettes with crisp unscreened black
+  keyline and subtle plate misregistration) struck deeply into heavy cotton rag paper with
+  raking-light letterpress deboss bevels and a sharp optical scan.
+type_preset: literary-weekly-1960-bw
+dpi: 300.0
+seed: 0
+steps:
+  - substrate:
+      color: [0.955, 0.932, 0.878]
+      yellowing: 0.03
+      edge_yellowing: 0.04
+      grain: 0.042
+      fibres: 0.45
+      mottle: 0.032
+      specks: 0.18
+      flecks: 0.06
+      hairs: 0.06
+      toning: 0.01
+  - separate:
+      mode: cmyk
+      ucr: 0.50
+      gcr: 0.0
+      keyline_k: true
+      ben_day: 0.55
+  - screen:
+      method: am_halftone
+      lpi: 52.0
+      dot_shape: round
+      angles:
+        C: 15.0
+        M: 75.0
+        Y: 0.0
+        K: 45.0
+      dot_gain: 0.16
+      gain_compensation: 0.50
+      dot_roughness_um: 5.0
+      min_dot: 0.02
+      shadow_plug: 0.04
+  - transfer:
+      misregister:
+        offsets_um:
+          C: [95.0, -65.0]
+          M: [-75.0, 80.0]
+          Y: [60.0, 55.0]
+          K: [0.0, 0.0]
+        jitter_um: 18.0
+  - deposit:
+      mode: translucent
+      overprint_multiply: 0.96
+      ink_grain: 0.08
+      trapping: 0.88
+  - sheet_fx:
+      deboss_sheet:
+        depth: 0.95
+        light_angle_deg: 135.0
+        width_um: 175.0
+  - sheet_fx:
+      scan:
+        blur_um: 8.0
+        noise: 0.003
+        noise_px: 0.65
+        chroma_noise: 0.15
+        lighting_falloff: 0.03
+        edge_shade: 0.03

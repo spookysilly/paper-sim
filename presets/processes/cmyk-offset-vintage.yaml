@@ -1,0 +1,138 @@
+name: cmyk-offset-vintage
+aliases: [offset-vintage, cmyk-magazine, offset-1960s]
+meta:
+  category: process
+  description: >-
+    1960s 4-color offset magazine lithography on creamy lightly-coated stock: fine 95 LPI
+    elliptical rosette screens, rich vintage process pigments, tight plate registration,
+    subtle gloss ink sheen, and clean magazine optics.
+  usable: true
+  type_preset: literary-weekly-1960-bw
+page:
+  width_in: 8.5
+  height_in: 11.0
+  dpi: 300.0
+  seed: 0
+paper:
+  color: [0.955, 0.935, 0.885]
+  yellowing: 0.08
+  edge_yellowing: 0.12
+  edge_yellowing_mm: 12.0
+  mottle: 0.028
+  mottle_mm: 10.0
+  grain: 0.012
+  grain_mm: 0.05
+  fibres: 0.08
+  fibre_length_mm: 0.8
+  fibre_contrast: 0.03
+  foxing: 0.0
+  specks: 0.18
+  speck_mm: 0.09
+  speck_contrast: 0.10
+  flecks: 0.0
+  fleck_contrast: 0.04
+  shives: 0.0
+  hairs: 0.05
+  show_through: 0.02
+  edge_wear: 0.0
+  creases: 0
+  toning: 0.015
+  fine_texture: 0.85
+  stock_spread: 0.0
+  texture_bank: null
+press:
+  process: process
+  screening: am
+  lpi: 95.0
+  angles:
+    C: 15.0
+    M: 75.0
+    Y: 0.0
+    K: 45.0
+    S: 15.0
+  dot_shape: elliptical
+  dot_gain: 0.12
+  dot_roughness_um: 4.5
+  dot_blur_um: 0.0
+  min_dot: 0.01
+  shadow_plug: 0.02
+  dot_noise: 0.02
+  grid_drift: 0.02
+  gain_compensation: 0.60
+  ink_spread_um: 8.0
+  ink_colors:
+    C: [0.02, 0.54, 0.80]
+    M: [0.83, 0.11, 0.43]
+    Y: [0.96, 0.84, 0.08]
+    K: [0.09, 0.085, 0.085]
+    S: [0.80, 0.18, 0.15]
+  ink_density:
+    C: 1.0
+    M: 1.0
+    Y: 1.0
+    K: 1.0
+    S: 1.0
+  density_variation: 0.05
+  ink_grain: 0.05
+  starvation: 0.0
+  misregistration_um:
+    C: [55.0, -35.0]
+    M: [-40.0, 45.0]
+    Y: [35.0, 50.0]
+    K: [0.0, 0.0]
+    S: [0.0, 0.0]
+  slur_um: 3.0
+type:
+  edge_roughness_um: 5.0
+  bleed_um: 5.0
+  inking_variation: 0.04
+  squash_halo: 0.0
+  baseline_wobble_um: 0.0
+  film_density: 0.96
+  solid_density: 1.0
+  weight_um: 2.0
+  impression_um: 4.0
+  impression_ink: 0.06
+  breaks: 0.01
+  fill_in: 0.0
+  ghost: 0.0
+  ghost_mm: 0.35
+  riding: 0.02
+  edge_variation: 0.25
+  damage: 0.0
+  wander_um: 0.0
+  solid_mottle: 0.03
+  pinholes: 0.5
+  tint_offset_um: 0.0
+  tint_unevenness: 0.03
+photo:
+  grain: 0.02
+  grain_um: 22.0
+  contrast: 1.02
+  gamma: 0.98
+  highlight_rolloff: 0.10
+  black_floor: 0.02
+  softness_mm: 0.02
+  vignette: 0.03
+scan:
+  noise: 0.003
+  noise_px: 0.7
+  chroma_noise: 0.20
+  blur_um: 14.0
+  lighting_falloff: 0.04
+  lighting_angle_deg: 30.0
+  black_level: 0.005
+  white_level: 0.99
+  edge_shade: 0.04
+  white_balance: [1.0, 1.0, 1.0]
+  jpeg_quality: 0
+  grey: false
+cmyk:
+  enabled: true
+  ucr: 0.35
+  black_start: 0.22
+  trapping: 0.91
+  ben_day: false
+  keep_black_line: true
+  plate_jitter_um: 10.0
+  sheen: 0.08

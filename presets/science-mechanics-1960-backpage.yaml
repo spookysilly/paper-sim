@@ -1,0 +1,263 @@
+page: {width_in: 8.25, height_in: 10.043478260869565, dpi: 278.7878787878788, seed: 0}
+paper:
+  color: [0.8349782228469849, 0.8349785208702087, 0.8349785208702087]
+  yellowing: 0.0
+  edge_yellowing: 0.0
+  edge_yellowing_mm: 12.0
+  mottle: 0.036793837902384455
+  mottle_mm: 10.0
+  grain: 0.0
+  grain_mm: 0.06
+  fibres: 0.25
+  fibre_length_mm: 1.0
+  fibre_contrast: 0.03
+  foxing: 0.0
+  foxing_mm: 1.0
+  specks: 0.04785875001455785
+  speck_mm: 0.17001114059262135
+  speck_contrast: 0.34379234138117465
+  flecks: 0.1713024997772853
+  fleck_contrast: 0.08594808534529366
+  shives: 0.0
+  shive_mm: 0.8
+  speck_clustering: 0.6
+  hairs: 0.3
+  setoff: 0.05
+  show_through: 0.05
+  show_through_mm: 0.45
+  edge_wear: 0.0
+  creases: 0
+  crease_strength: 0.4
+  octave_mm: [0.0425, 0.085, 0.17, 0.34, 0.68, 1.36, 2.72]
+  octave_amp: [0.001486456879893806, 0.002852709774745187, 0.00417779947728406, 0.005149462345897244, 0.003107557997810048,
+    0.0015937796052179487, 0.0]
+  stock_colors: [0.7768954038619995, 0.7768955230712891, 0.7768954038619995, 0.7882352471351624, 0.6784313917160034,
+    0.5137255191802979]
+  stock_spread: 0.7
+  tint_gradient: 0.06
+  toning: 0.03
+  age_variation: 0.5
+  texture_bank: science-mechanics-1960-backpage
+  texture_bank_mix: 1.0
+press:
+  process: bw
+  screening: am
+  lpi: 77.53649454180662
+  angles: {K: 44.075646557265, C: 15.0, M: 75.0, Y: 0.0, S: 15.0}
+  dot_shape: round
+  fm_dot_um: 30.0
+  dot_gain: 0.05
+  dot_roughness_um: 14.0
+  dot_blur_um: 0.0
+  min_dot: 0.04
+  shadow_plug: 0.08
+  picture_gain_variation: 0.12
+  scan_alias: 0.5
+  grid_drift: 0.15
+  dot_noise: 0.06
+  gain_compensation: 0.6
+  ink_spread_um: 10.0
+  ink_colors:
+    K: [0.08314447849988937, 0.08314447849988937, 0.08314447849988937]
+    C: [0.0, 0.58, 0.84]
+    M: [0.84, 0.13, 0.45]
+    Y: [0.98, 0.86, 0.1]
+    S: [0.8, 0.18, 0.15]
+  ink_density: {K: 1.8, C: 1.0, M: 1.0, Y: 1.0, S: 1.0}
+  density_variation: 0.06
+  ink_grain: 0.05
+  density_variation_mm: 35.0
+  starvation: 0.0
+  starvation_dir: y
+  misregistration_um:
+    K: [0.0, 0.0]
+    C: [0.0, 0.0]
+    M: [0.0, 0.0]
+    Y: [0.0, 0.0]
+    S: [0.0, 0.0]
+  slur_um: 0.0
+  slur_angle_deg: 90.0
+type: {edge_roughness_um: 12.0, bleed_um: 14.0, inking_variation: 0.06, squash_halo: 0.1, baseline_wobble_um: 8.0,
+  film_density: 0.28985899686813354, solid_density: 0.8, weight_um: 24.729634575720254, impression_um: 7.634200306481219,
+  impression_ink: 0.15268400612962438, breaks: 0.06, fill_in: 0.06, ghost: 0.0, ghost_mm: 0.35, area_ink: 0.8, letter_ink: 0.3,
+  damage_in_ink: true, bold_smooth: 0.6, dot_variation: 0.4, pinhole_clustering: 0.6, riding: 0.05, edge_variation: 0.6,
+  damage: 0.12, wander_um: 6.0, solid_mottle: 0.1, pinholes: 8.0, tint_offset_um: 60.0, tint_unevenness: 0.15}
+photo: {grain: 0.01, grain_um: 25.0, contrast: 1.0, gamma: 0.87074403909229, highlight_rolloff: 0.0, black_floor: 0.0,
+  softness_mm: 0.04, vignette: 0.08, border_rough_um: 60.0}
+scan:
+  noise: 0.00133302403613925
+  noise_px: 0.7
+  chroma_noise: 0.0
+  blur_um: 69.41261138803641
+  skew_deg: 0.0
+  lighting_falloff: 0.19828513705653758
+  lighting_angle_deg: 30.0
+  gutter: right
+  gutter_depth: 0.15736174583435059
+  gutter_mm: 20.04391304347826
+  curl_mm: 0.0
+  black_level: 0.0
+  white_level: 0.985
+  banding: 0.012
+  sharpen: 0.0
+  sharpen_um: 150.0
+  sharpen_share: 0.0
+  blur_jitter: 0.4
+  lighting_jitter: 0.15
+  focus_variation: 0.2
+  edge_shade: 0.12
+  edge_shade_mm: 10.0
+  exposure_jitter: 0.015
+  wb_jitter: 0.012
+  jpeg_choices: [75, 87]
+  white_balance: [1.0, 1.0, 1.0]
+  jpeg_quality: 75
+  grey: true
+name: science-mechanics-1960-backpage
+aliases: [science-mechanics-1960, sm-1960-backpage, mail-order-backpage-1960]
+meta:
+  description: 'Back-of-book mail-order ad pages of a 1960 hobby/science monthly: letterpress on groundwood stock,
+    coarse (~80 lpi) black halftones, heavy inky type. Fitted ruling: 78 lpi at 279 dpi.'
+  sources:
+  - {file: sm-1960-04-n178.jpg, url: 'https://archive.org/download/science_and_mechanics_1960_04/page/n178.jpg',
+    item: 'https://archive.org/details/science_and_mechanics_1960_04', license: 'Internet Archive item marked Public
+      Domain Mark 1.0 (https://creativecommons.org/publicdomain/mark/1.0/); ''No Copyright renewal found in Stanford
+      or LOC online databases.''', date: 1960-04}
+  - {file: sm-1960-04-n206.jpg, url: 'https://archive.org/download/science_and_mechanics_1960_04/page/n206.jpg',
+    item: 'https://archive.org/details/science_and_mechanics_1960_04', license: 'Internet Archive item marked Public
+      Domain Mark 1.0 (https://creativecommons.org/publicdomain/mark/1.0/)', date: 1960-04}
+  - {file: sm-1960-04-n214.jpg, url: 'https://archive.org/download/science_and_mechanics_1960_04/page/n214.jpg',
+    item: 'https://archive.org/details/science_and_mechanics_1960_04', license: 'Internet Archive item marked Public
+      Domain Mark 1.0 (https://creativecommons.org/publicdomain/mark/1.0/)', date: 1960-04}
+  fitted: '2026-12-06'
+  refstats: [refstats/science-mechanics-1960-backpage/sm-1960-04-n178@1.json, refstats/science-mechanics-1960-backpage/sm-1960-04-n178@0.5.json,
+    refstats/science-mechanics-1960-backpage/sm-1960-04-n178@0.33.json, refstats/science-mechanics-1960-backpage/sm-1960-04-n206@1.json,
+    refstats/science-mechanics-1960-backpage/sm-1960-04-n206@0.5.json, refstats/science-mechanics-1960-backpage/sm-1960-04-n206@0.33.json,
+    refstats/science-mechanics-1960-backpage/sm-1960-04-n214@1.json, refstats/science-mechanics-1960-backpage/sm-1960-04-n214@0.5.json,
+    refstats/science-mechanics-1960-backpage/sm-1960-04-n214@0.33.json]
+  refstats_category: [refstats/science-mechanics-1960-backpage/other/amazing-1961-11-p3@1.json, refstats/science-mechanics-1960-backpage/other/amazing-1961-11-p3@0.5.json,
+    refstats/science-mechanics-1960-backpage/other/amazing-1961-11-p3@0.33.json]
+  texture_bank: banks/science-mechanics-1960-backpage.npz
+  fit:
+    direct: [page.dpi, press.lpi, press.ink_colors]
+    fitted:
+      paper.color: [0.8349782228469849, 0.8349785208702087, 0.8349785208702087]
+      press.ink_density.K: 1.8
+      paper.grain: 0.0
+      paper.texture_bank_mix: 1.0
+      paper.mottle: 0.036793837902384455
+      scan.lighting_falloff: 0.19828513705653758
+      press.dot_blur_um: 0.0
+      photo.black_floor: 0.0
+      photo.highlight_rolloff: 0.0
+      photo.gamma: 0.87074403909229
+      type.inking_variation: 0.06
+      type.edge_roughness_um: 12.0
+      type.bleed_um: 14.0
+      scan.noise: 0.00133302403613925
+      scan.blur_um: 69.41261138803641
+      type.film_density: 0.28985899686813354
+      type.weight_um: 24.729634575720254
+      type.impression_ink: 0.15268400612962438
+      type.impression_um: 7.634200306481219
+      paper.specks: 0.04785875001455785
+      paper.flecks: 0.1713024997772853
+      paper.shives: 0.0
+      paper.speck_contrast: 0.34379234138117465
+    font_for_validation: texgyreschola-regular.otf
+  realism:
+    real_vs_real: [0.957, 0.873, 0.913]
+    clean_digital: 0.001
+    generated: 0.81
+    generated_warnings: ['black_point: ink black differs ([18.0, -0.0, 0.0] vs [4.0, -0.0, 0.0] Lab) (sub-score
+        0.32)', 'picture_tone: picture_tone (sub-score 0.20)']
+  validation:
+    fitted_real_leave_one_out: [0.957, 0.873, 0.913]
+    heldout_same_publication:
+      sm-1960-02-n170.jpg:
+        score: 0.763
+        dpi: 279
+        matched_ref_dpi: [279, 279, 279]
+        license: Internet Archive item marked Public Domain Mark 1.0 (https://creativecommons.org/publicdomain/mark/1.0/);
+          'No Copyright renewal found in Stanford or LOC online databases.'
+        url: https://archive.org/download/science_and_mechanics_1960_02_partial/page/n170.jpg
+      sm-1960-02-n160.jpg:
+        score: 0.772
+        dpi: 279
+        matched_ref_dpi: [279, 279, 279]
+        license: Internet Archive item marked Public Domain Mark 1.0 (https://creativecommons.org/publicdomain/mark/1.0/)
+        url: https://archive.org/download/science_and_mechanics_1960_02_partial/page/n160.jpg
+      sm-1960-02-n180.jpg:
+        score: 0.23
+        dpi: 279
+        matched_ref_dpi: [279, 279, 279]
+        license: Internet Archive item marked Public Domain Mark 1.0 (https://creativecommons.org/publicdomain/mark/1.0/)
+        url: https://archive.org/download/science_and_mechanics_1960_02_partial/page/n180.jpg
+    different_publication:
+      amazing-1961-11-p3.jpg:
+        score: 0.037
+        dpi: 183
+        matched_ref_dpi: [139, 139, 139]
+        license: Public domain on Wikimedia Commons ({{PD-scan|PD-US-not renewed}})
+        url: https://commons.wikimedia.org/wiki/File:Amazing_Stories_v35n11_(1961-11).djvu (page 3)
+    heldout_same_issue:
+      sm-1960-04-n190.jpg:
+        score: 0.884
+        dpi: 279
+        matched_ref_dpi: [279, 279, 279]
+        license: Internet Archive item marked Public Domain Mark 1.0 (https://creativecommons.org/publicdomain/mark/1.0/)
+        url: https://archive.org/download/science_and_mechanics_1960_04/page/n190.jpg
+      sm-1960-04-n170.jpg:
+        score: 0.83
+        dpi: 279
+        matched_ref_dpi: [279, 279, 279]
+        license: Internet Archive item marked Public Domain Mark 1.0 (https://creativecommons.org/publicdomain/mark/1.0/)
+        url: https://archive.org/download/science_and_mechanics_1960_04/page/n170.jpg
+      sm-1960-04-n200.jpg:
+        score: 0.865
+        dpi: 279
+        matched_ref_dpi: [279, 279, 279]
+        license: Internet Archive item marked Public Domain Mark 1.0 (https://creativecommons.org/publicdomain/mark/1.0/)
+        url: https://archive.org/download/science_and_mechanics_1960_04/page/n200.jpg
+    generated: 0.81
+    generated_with_artwork: 0.81
+    generated_vs_heldout_refs: 0.819
+    heldout_vs_fitted_refs_mean: 0.588
+    stages_off_paper_scan: 0.208
+    generated_preview_900px:
+      score: 0.459
+      not_scorable: [type_tone, edge_width, type_spectrum, screen_period, screen_angle, chroma, lighting, paper_mottle,
+        picture_tone, edge_spread, paper_bands, type_core, glyph_scatter, stroke_width, paper_specks, impression_levels]
+    clean_digital: 0.001
+  pages:
+    fitting: [sm-1960-04-n178.jpg, sm-1960-04-n206.jpg, sm-1960-04-n214.jpg]
+    texture_bank: [sm-1960-04-n178.jpg, sm-1960-04-n206.jpg, sm-1960-04-n214.jpg]
+    heldout_other_issues: [sm-1960-02-n170.jpg, sm-1960-02-n160.jpg, sm-1960-02-n180.jpg]
+    heldout_same_issue: [sm-1960-04-n190.jpg, sm-1960-04-n170.jpg, sm-1960-04-n200.jpg]
+    different_publication: [amazing-1961-11-p3.jpg]
+  holdout_sources:
+  - {file: sm-1960-02-n170.jpg, url: 'https://archive.org/download/science_and_mechanics_1960_02_partial/page/n170.jpg',
+    item: 'https://archive.org/details/science_and_mechanics_1960_02_partial', license: 'Internet Archive item marked
+      Public Domain Mark 1.0 (https://creativecommons.org/publicdomain/mark/1.0/); ''No Copyright renewal found
+      in Stanford or LOC online databases.''', page_width_in: 8.25, date: 1960-02, note: editorial page (no back-page
+      ads in the partial Feb issue)}
+  - {file: sm-1960-02-n160.jpg, url: 'https://archive.org/download/science_and_mechanics_1960_02_partial/page/n160.jpg',
+    item: 'https://archive.org/details/science_and_mechanics_1960_02_partial', license: 'Internet Archive item marked
+      Public Domain Mark 1.0 (https://creativecommons.org/publicdomain/mark/1.0/)', page_width_in: 8.25, date: 1960-02}
+  - {file: sm-1960-02-n180.jpg, url: 'https://archive.org/download/science_and_mechanics_1960_02_partial/page/n180.jpg',
+    item: 'https://archive.org/details/science_and_mechanics_1960_02_partial', license: 'Internet Archive item marked
+      Public Domain Mark 1.0 (https://creativecommons.org/publicdomain/mark/1.0/)', page_width_in: 8.25, date: 1960-02,
+    note: editorial page}
+  - {file: sm-1960-04-n190.jpg, url: 'https://archive.org/download/science_and_mechanics_1960_04/page/n190.jpg',
+    item: 'https://archive.org/details/science_and_mechanics_1960_04', license: 'Internet Archive item marked Public
+      Domain Mark 1.0 (https://creativecommons.org/publicdomain/mark/1.0/)', page_width_in: 8.25, date: 1960-04}
+  - {file: sm-1960-04-n170.jpg, url: 'https://archive.org/download/science_and_mechanics_1960_04/page/n170.jpg',
+    item: 'https://archive.org/details/science_and_mechanics_1960_04', license: 'Internet Archive item marked Public
+      Domain Mark 1.0 (https://creativecommons.org/publicdomain/mark/1.0/)', page_width_in: 8.25, date: 1960-04}
+  - {file: sm-1960-04-n200.jpg, url: 'https://archive.org/download/science_and_mechanics_1960_04/page/n200.jpg',
+    item: 'https://archive.org/details/science_and_mechanics_1960_04', license: 'Internet Archive item marked Public
+      Domain Mark 1.0 (https://creativecommons.org/publicdomain/mark/1.0/)', page_width_in: 8.25, date: 1960-04}
+  different_publication_sources:
+  - {file: amazing-1961-11-p3.jpg, url: 'https://commons.wikimedia.org/wiki/File:Amazing_Stories_v35n11_(1961-11).djvu
+      (page 3)', item: 'https://commons.wikimedia.org/wiki/File:Amazing_Stories_v35n11_(1961-11).djvu', license: 'Public
+      domain on Wikimedia Commons ({{PD-scan|PD-US-not renewed}})', page_width_in: 7.0, date: 1961-11}

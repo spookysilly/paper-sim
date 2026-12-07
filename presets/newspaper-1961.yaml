@@ -1,0 +1,285 @@
+page: {width_in: 15.0, height_in: 21.01943713302288, dpi: 329.26666666666665, seed: 0}
+paper:
+  color: [0.8811150789260864, 0.8811147809028625, 0.8811148405075073]
+  yellowing: 0.0
+  edge_yellowing: 0.0
+  edge_yellowing_mm: 12.0
+  mottle: 0.035630053250287806
+  mottle_mm: 10.0
+  grain: 0.0
+  grain_mm: 0.06
+  fibres: 0.4
+  fibre_length_mm: 1.0
+  fibre_contrast: 0.03
+  foxing: 0.0
+  foxing_mm: 1.0
+  specks: 2.2295116531708685
+  speck_mm: 0.11288819762500507
+  speck_contrast: 0.4477404745522652
+  flecks: 0.0014642506512631882
+  fleck_contrast: 0.1119351186380663
+  shives: 0.0
+  shive_mm: 0.8
+  speck_clustering: 0.6
+  hairs: 0.3
+  setoff: 0.05
+  show_through: 0.1
+  show_through_mm: 0.45
+  edge_wear: 0.0
+  creases: 0
+  crease_strength: 0.4
+  octave_mm: [0.0425, 0.085, 0.17, 0.34, 0.68, 1.36, 2.72]
+  octave_amp: [0.014543782095870482, 0.009507768833924613, 0.005939825801342338, 0.0032361943756204323, 0.002089138735967478,
+    0.004235705477644264, 0.0]
+  stock_colors: [0.8117448091506958, 0.8117449879646301, 0.8117448687553406, 0.872548520565033, 0.8725486397743225,
+    0.8725485801696777, 0.9941172003746033, 0.9941173195838928, 0.9941172003746033]
+  stock_spread: 0.7
+  toning: 0.03
+  age_variation: 0.5
+  texture_bank: newspaper-1961
+  texture_bank_mix: 1.0
+press:
+  process: bw
+  screening: am
+  lpi: 61.622500560815325
+  angles: {K: 44.72330991647472, C: 15.0, M: 75.0, Y: 0.0, S: 15.0}
+  dot_shape: round
+  fm_dot_um: 30.0
+  dot_gain: 0.05
+  dot_roughness_um: 40.0
+  dot_blur_um: 18.0
+  min_dot: 0.06
+  shadow_plug: 0.14
+  grid_drift: 0.25
+  dot_noise: 0.15
+  gain_compensation: 0.6
+  ink_spread_um: 10.0
+  ink_colors:
+    K: [0.012920000590384007, 0.012920000590384007, 0.012920000590384007]
+    C: [0.0, 0.58, 0.84]
+    M: [0.84, 0.13, 0.45]
+    Y: [0.98, 0.86, 0.1]
+    S: [0.8, 0.18, 0.15]
+  ink_density: {K: 1.0, C: 1.0, M: 1.0, Y: 1.0, S: 1.0}
+  density_variation: 0.1
+  ink_grain: 0.35
+  density_variation_mm: 35.0
+  starvation: 0.15
+  starvation_dir: y
+  misregistration_um:
+    K: [0.0, 0.0]
+    C: [0.0, 0.0]
+    M: [0.0, 0.0]
+    Y: [0.0, 0.0]
+    S: [0.0, 0.0]
+  slur_um: 25.0
+  slur_angle_deg: 90.0
+type: {edge_roughness_um: 18.0, bleed_um: 20.0, inking_variation: 0.1, squash_halo: 0.1, baseline_wobble_um: 12.0,
+  film_density: 1.0613621473312378, solid_density: 1.0, weight_um: 28.372895641211322, impression_um: 30.0, impression_ink: 0.6,
+  breaks: 0.22, fill_in: 0.12, ghost: 0.04, ghost_mm: 0.3, riding: 0.05, edge_variation: 0.5, damage: 0.6, wander_um: 10.0,
+  solid_mottle: 0.15, pinholes: 20.0, tint_offset_um: 150.0, tint_unevenness: 0.25}
+photo: {grain: 0.01, grain_um: 25.0, contrast: 0.85, gamma: 0.8, highlight_rolloff: 0.0, black_floor: 0.0, softness_mm: 0.04,
+  vignette: 0.08}
+scan:
+  noise: 0.002
+  noise_px: 0.7
+  chroma_noise: 0.0
+  blur_um: 68.36369697820835
+  skew_deg: 0.0
+  lighting_falloff: 0.23408429992293575
+  lighting_angle_deg: 30.0
+  gutter: none
+  gutter_depth: 0.0
+  gutter_mm: 20.0
+  curl_mm: 0.0
+  black_level: 0.0
+  white_level: 0.985
+  banding: 0.012
+  focus_variation: 0.2
+  edge_shade: 0.12
+  edge_shade_mm: 10.0
+  exposure_jitter: 0.015
+  wb_jitter: 0.012
+  jpeg_choices: [75]
+  white_balance: [1.0, 1.0, 1.0]
+  jpeg_quality: 75
+  grey: true
+name: newspaper-1961
+aliases: [newsprint-1961, newspaper-1960s]
+meta:
+  description: '1961 US newspaper page as digitised from microfilm (greyscale): newsprint, coarse halftones, bold
+    body type. Fitted to one paper, the Pascagoula Chronicle / Chronicle-Star (Mississippi, 1961; one publisher,
+    one ~65 lpi screen), from Library of Congress scans fetched at 75 % of the master size (~330 dpi), which resolve
+    the screen; the Holmes County Herald (a finer ~90 lpi screen) is held out as a different publication. Fitted
+    ruling: 62 lpi at 329 dpi.'
+  sources:
+  - {file: hr-chronicle-1961-11-14-p1.jpg, url: 'https://tile.loc.gov/image-services/iiif/service:ndnp:msar:batch_msar_obsidian_ver01:data:sn87065526:00383345315:1961111401:0207/full/pct:75/0/default.jpg',
+    item: 'https://www.loc.gov/resource/sn87065526/1961-11-14/ed-1/?sp=1', license: 'Library of Congress, Chronicling
+      America: ''The Library of Congress believes that the newspapers in Chronicling America are in the public domain
+      or have no known copyright restrictions'' (newspapers less than 95 years old may contain copyrighted third-party
+      material; only paper statistics and bare-paper texture are kept here)', date: '1961-11-14'}
+  - {file: hr-chronstar-1961-05-09-p1.jpg, url: 'https://tile.loc.gov/image-services/iiif/service:ndnp:msar:batch_msar_obsidian_ver01:data:sn87065530:00383345303:1961050901:0024/full/pct:75/0/default.jpg',
+    item: 'https://www.loc.gov/resource/sn87065530/1961-05-09/ed-1/?sp=1', license: 'Library of Congress, Chronicling
+      America: ''The Library of Congress believes that the newspapers in Chronicling America are in the public domain
+      or have no known copyright restrictions'' (newspapers less than 95 years old may contain copyrighted third-party
+      material; only paper statistics and bare-paper texture are kept here)', date: '1961-05-09'}
+  - {file: hr-chronicle-1961-10-17-p1.jpg, url: 'https://tile.loc.gov/image-services/iiif/service:ndnp:msar:batch_msar_obsidian_ver01:data:sn87065526:00383345315:1961101701:0115/full/pct:75/0/default.jpg',
+    item: 'https://www.loc.gov/resource/sn87065526/1961-10-17/ed-1/?sp=1', license: 'Library of Congress, Chronicling
+      America: ''The Library of Congress believes that the newspapers in Chronicling America are in the public domain
+      or have no known copyright restrictions'' (newspapers less than 95 years old may contain copyrighted third-party
+      material; only paper statistics and bare-paper texture are kept here)', date: '1961-10-17'}
+  fitted: '2026-12-06'
+  refstats: [refstats/newspaper-1961/hr-chronicle-1961-11-14-p1@1.json, refstats/newspaper-1961/hr-chronicle-1961-11-14-p1@0.5.json,
+    refstats/newspaper-1961/hr-chronicle-1961-11-14-p1@0.33.json, refstats/newspaper-1961/hr-chronstar-1961-05-09-p1@1.json,
+    refstats/newspaper-1961/hr-chronstar-1961-05-09-p1@0.5.json, refstats/newspaper-1961/hr-chronstar-1961-05-09-p1@0.33.json,
+    refstats/newspaper-1961/hr-chronicle-1961-10-17-p1@1.json, refstats/newspaper-1961/hr-chronicle-1961-10-17-p1@0.5.json,
+    refstats/newspaper-1961/hr-chronicle-1961-10-17-p1@0.33.json]
+  refstats_category: [refstats/newspaper-1961/other/hr-holmes-1961-10-05-p3@1.json, refstats/newspaper-1961/other/hr-holmes-1961-10-05-p3@0.5.json,
+    refstats/newspaper-1961/other/hr-holmes-1961-10-05-p3@0.33.json, refstats/newspaper-1961/other/hr-holmes-1961-10-05-p2@1.json,
+    refstats/newspaper-1961/other/hr-holmes-1961-10-05-p2@0.5.json, refstats/newspaper-1961/other/hr-holmes-1961-10-05-p2@0.33.json,
+    refstats/newspaper-1961/other/star-1954-04-28-a6@1.json, refstats/newspaper-1961/other/star-1954-04-28-a6@0.5.json,
+    refstats/newspaper-1961/other/star-1954-04-28-a6@0.33.json, refstats/newspaper-1961/other/harlem-1951-02-09-p2@1.json,
+    refstats/newspaper-1961/other/harlem-1951-02-09-p2@0.5.json, refstats/newspaper-1961/other/harlem-1951-02-09-p2@0.33.json]
+  texture_bank: banks/newspaper-1961.npz
+  fit:
+    direct: [page.dpi, press.lpi, press.ink_colors]
+    fitted:
+      paper.color: [0.8811150789260864, 0.8811147809028625, 0.8811148405075073]
+      press.ink_density.K: 1.0
+      paper.grain: 0.0
+      paper.texture_bank_mix: 1.0
+      paper.mottle: 0.035630053250287806
+      scan.lighting_falloff: 0.23408429992293575
+      press.dot_blur_um: 18.0
+      photo.black_floor: 0.0
+      photo.highlight_rolloff: 0.0
+      photo.gamma: 0.8
+      type.inking_variation: 0.1
+      type.edge_roughness_um: 18.0
+      type.bleed_um: 20.0
+      scan.noise: 0.002
+      scan.blur_um: 68.36369697820835
+      type.film_density: 1.0613621473312378
+      type.weight_um: 28.372895641211322
+      type.impression_ink: 0.6
+      type.impression_um: 30.0
+      paper.specks: 2.2295116531708685
+      paper.flecks: 0.0014642506512631882
+      paper.shives: 0.0
+      paper.speck_contrast: 0.4477404745522652
+    font_for_validation: texgyreschola-regular.otf
+  realism:
+    real_vs_real: [0.974, 0.977, 0.963]
+    clean_digital: 0.003
+    generated: 0.829
+    generated_warnings: ['picture_tone: picture_tone (sub-score 0.07)']
+  validation:
+    fitted_real_leave_one_out: [0.974, 0.977, 0.963]
+    heldout_same_publication:
+      hr-chronicle-1962-12-11-p3.jpg:
+        score: 0.233
+        dpi: 326
+        matched_ref_dpi: [329, 343, 336]
+        license: 'Library of Congress, Chronicling America: ''The Library of Congress believes that the newspapers
+          in Chronicling America are in the public domain or have no known copyright restrictions'' (newspapers
+          less than 95 years old may contain copyrighted third-party material; only paper statistics and bare-paper
+          texture are kept here)'
+        url: https://tile.loc.gov/image-services/iiif/service:ndnp:msar:batch_msar_obsidian_ver01:data:sn87065526:00383345340:1962121101:0185/full/pct:75/0/default.jpg
+    different_publication:
+      hr-holmes-1961-10-05-p3.jpg:
+        score: 0.624
+        dpi: 318
+        matched_ref_dpi: [329, 343, 336]
+        license: 'Library of Congress, Chronicling America: ''The Library of Congress believes that the newspapers
+          in Chronicling America are in the public domain or have no known copyright restrictions'' (newspapers
+          less than 95 years old may contain copyrighted third-party material; only paper statistics and bare-paper
+          texture are kept here)'
+        url: https://tile.loc.gov/image-services/iiif/service:ndnp:msar:batch_msar_kaolin_ver01:data:sn87065333:00383344906:1961100501:0643/full/pct:75/0/default.jpg
+      hr-holmes-1961-10-05-p2.jpg:
+        score: 0.614
+        dpi: 321
+        matched_ref_dpi: [329, 343, 336]
+        license: 'Library of Congress, Chronicling America: ''The Library of Congress believes that the newspapers
+          in Chronicling America are in the public domain or have no known copyright restrictions'' (newspapers
+          less than 95 years old may contain copyrighted third-party material; only paper statistics and bare-paper
+          texture are kept here)'
+        url: https://tile.loc.gov/image-services/iiif/service:ndnp:msar:batch_msar_kaolin_ver01:data:sn87065333:00383344906:1961100501:0642/full/pct:75/0/default.jpg
+      star-1954-04-28-a6.jpg:
+        score: 0.077
+        dpi: 186
+        matched_ref_dpi: [165, 172, 168]
+        license: 'Library of Congress, Chronicling America: ''The Library of Congress believes that the newspapers
+          in Chronicling America are in the public domain or have no known copyright restrictions'' (newspapers
+          less than 95 years old may contain copyrighted third-party material; only paper statistics and bare-paper
+          texture are kept here)'
+        url: https://tile.loc.gov/image-services/iiif/service:ndnp:dlc:batch_dlc_fidello_ver01:data:sn83045462:00280606820:1954042801:0615/full/pct:50/0/default.jpg
+      harlem-1951-02-09-p2.jpg:
+        score: 0.006
+        dpi: 146
+        matched_ref_dpi: [165, 172, 168]
+        license: 'Library of Congress, Chronicling America: ''The Library of Congress believes that the newspapers
+          in Chronicling America are in the public domain or have no known copyright restrictions'' (newspapers
+          less than 95 years old may contain copyrighted third-party material; only paper statistics and bare-paper
+          texture are kept here)'
+        url: https://tile.loc.gov/image-services/iiif/service:ndnp:mthi:batch_mthi_ismay_ver01:data:sn86075250:0051717905A:1951020901:0046/full/pct:50/0/default.jpg
+    heldout_same_issue:
+      hr-chronicle-1961-11-14-p2.jpg:
+        score: 0.795
+        dpi: 331
+        matched_ref_dpi: [329, 343, 336]
+        license: 'Library of Congress, Chronicling America: ''The Library of Congress believes that the newspapers
+          in Chronicling America are in the public domain or have no known copyright restrictions'' (newspapers
+          less than 95 years old may contain copyrighted third-party material; only paper statistics and bare-paper
+          texture are kept here)'
+        url: https://tile.loc.gov/image-services/iiif/service:ndnp:msar:batch_msar_obsidian_ver01:data:sn87065526:00383345315:1961111401:0208/full/pct:75/0/default.jpg
+    generated: 0.829
+    generated_with_artwork: 0.829
+    generated_vs_heldout_refs: 0.179
+    heldout_vs_fitted_refs_mean: 0.233
+    stages_off_paper_scan: 0.089
+    generated_preview_900px:
+      score: 0.271
+      partial: true
+      dpi: 43
+      not_scorable: [type_tone, edge_width, type_spectrum, screen_period, screen_angle, chroma, lighting, paper_mottle,
+        picture_tone, edge_spread, paper_bands, type_core, glyph_scatter, stroke_width, paper_specks, impression_levels]
+    clean_digital: 0.003
+  pages:
+    fitting: [hr-chronicle-1961-11-14-p1.jpg, hr-chronstar-1961-05-09-p1.jpg, hr-chronicle-1961-10-17-p1.jpg]
+    texture_bank: [hr-chronicle-1961-11-14-p1.jpg, hr-chronstar-1961-05-09-p1.jpg, hr-chronicle-1961-10-17-p1.jpg]
+    heldout_other_issues: [hr-chronicle-1962-12-11-p3.jpg]
+    heldout_same_issue: [hr-chronicle-1961-11-14-p2.jpg]
+    different_publication: [hr-holmes-1961-10-05-p3.jpg, hr-holmes-1961-10-05-p2.jpg, star-1954-04-28-a6.jpg, harlem-1951-02-09-p2.jpg]
+  holdout_sources:
+  - {file: hr-chronicle-1962-12-11-p3.jpg, url: 'https://tile.loc.gov/image-services/iiif/service:ndnp:msar:batch_msar_obsidian_ver01:data:sn87065526:00383345340:1962121101:0185/full/pct:75/0/default.jpg',
+    item: 'https://www.loc.gov/resource/sn87065526/1962-12-11/ed-1/?sp=3', license: 'Library of Congress, Chronicling
+      America: ''The Library of Congress believes that the newspapers in Chronicling America are in the public domain
+      or have no known copyright restrictions'' (newspapers less than 95 years old may contain copyrighted third-party
+      material; only paper statistics and bare-paper texture are kept here)', page_width_in: 15.0, date: '1962-12-11'}
+  - {file: hr-chronicle-1961-11-14-p2.jpg, url: 'https://tile.loc.gov/image-services/iiif/service:ndnp:msar:batch_msar_obsidian_ver01:data:sn87065526:00383345315:1961111401:0208/full/pct:75/0/default.jpg',
+    item: 'https://www.loc.gov/resource/sn87065526/1961-11-14/ed-1/?sp=2', license: 'Library of Congress, Chronicling
+      America: ''The Library of Congress believes that the newspapers in Chronicling America are in the public domain
+      or have no known copyright restrictions'' (newspapers less than 95 years old may contain copyrighted third-party
+      material; only paper statistics and bare-paper texture are kept here)', page_width_in: 15.0, date: '1961-11-14'}
+  different_publication_sources:
+  - {file: hr-holmes-1961-10-05-p3.jpg, url: 'https://tile.loc.gov/image-services/iiif/service:ndnp:msar:batch_msar_kaolin_ver01:data:sn87065333:00383344906:1961100501:0643/full/pct:75/0/default.jpg',
+    item: 'https://www.loc.gov/resource/sn87065333/1961-10-05/ed-1/?sp=3', license: 'Library of Congress, Chronicling
+      America: ''The Library of Congress believes that the newspapers in Chronicling America are in the public domain
+      or have no known copyright restrictions'' (newspapers less than 95 years old may contain copyrighted third-party
+      material; only paper statistics and bare-paper texture are kept here)', page_width_in: 15.0, date: '1961-10-05'}
+  - {file: hr-holmes-1961-10-05-p2.jpg, url: 'https://tile.loc.gov/image-services/iiif/service:ndnp:msar:batch_msar_kaolin_ver01:data:sn87065333:00383344906:1961100501:0642/full/pct:75/0/default.jpg',
+    item: 'https://www.loc.gov/resource/sn87065333/1961-10-05/ed-1/?sp=2', license: 'Library of Congress, Chronicling
+      America: ''The Library of Congress believes that the newspapers in Chronicling America are in the public domain
+      or have no known copyright restrictions'' (newspapers less than 95 years old may contain copyrighted third-party
+      material; only paper statistics and bare-paper texture are kept here)', page_width_in: 15.0, date: '1961-10-05'}
+  - {file: star-1954-04-28-a6.jpg, url: 'https://tile.loc.gov/image-services/iiif/service:ndnp:dlc:batch_dlc_fidello_ver01:data:sn83045462:00280606820:1954042801:0615/full/pct:50/0/default.jpg',
+    item: 'https://www.loc.gov/resource/sn83045462/1954-04-28/ed-1/?sp=6', license: 'Library of Congress, Chronicling
+      America: ''The Library of Congress believes that the newspapers in Chronicling America are in the public domain
+      or have no known copyright restrictions'' (newspapers less than 95 years old may contain copyrighted third-party
+      material; only paper statistics and bare-paper texture are kept here)', page_width_in: 16.0, date: '1954-04-28'}
+  - {file: harlem-1951-02-09-p2.jpg, url: 'https://tile.loc.gov/image-services/iiif/service:ndnp:mthi:batch_mthi_ismay_ver01:data:sn86075250:0051717905A:1951020901:0046/full/pct:50/0/default.jpg',
+    item: 'https://www.loc.gov/resource/sn86075250/1951-02-09/ed-1/?sp=2', license: 'Library of Congress, Chronicling
+      America: ''The Library of Congress believes that the newspapers in Chronicling America are in the public domain
+      or have no known copyright restrictions'' (newspapers less than 95 years old may contain copyrighted third-party
+      material; only paper statistics and bare-paper texture are kept here)', page_width_in: 15.0, date: '1951-02-09'}
+  usable: true

@@ -1,0 +1,46 @@
+# Typography and layout half of the preset (the print half is newspaper-1961.yaml, fitted by the core to three 1961
+# Chronicling America pages; the typography references below are older broadsheets measured for structure).
+name: newspaper-1961
+aliases: [daily-1961, evening-paper-1961, broadsheet-1961]
+description: Broadsheet daily newspaper, 1961; eight columns of Ionic-style body, condensed gothic heads, classified columns.
+notes: The classifier reads newspaper body text at these x-heights as grotesque; it is an Ionic/Clarendon news face in fact, so the body is set by convention.
+references:
+  - id: news-evening-star-1925-03-01-seq36
+    note: "8-column broadsheet; x-height 8.8 px, leading 13.8 px at about 192 px/in (3258 px for 17 in)."
+    measured: {body_size_pt: 6.9, leading_pt: 5.2, display_category: condensed-gothic}
+  - id: news-new-york-tribune-1921-05-08-seq28
+    note: "display ads with rules among editorial columns; display condensed gothic."
+    measured: {display_category: condensed-gothic}
+page: {width_in: 15.0, height_in: 22.75, dpi: 150, margins_in: {top: 0.6, right: 0.6, bottom: 0.7, left: 0.6}}
+grid: {columns: 8, gutter_pt: 9, column_rule_pt: 0.4}
+typography:
+  body: {category: clarendon, font: TeX Gyre Schola, size_pt: 7.3, leading_pt: 8.3, justification: justified, justify_narrow: true, hyphen_min: 5, initial: none, letter_spacing: 0.03em, indent_em: 1.0,
+         source: "type study (round 4, after blind test 2: Charis read as a modern Baskerville-like face): Chronicle-Star 9 May 1961 and Chronicle 14 Nov 1961 body at ~330 dpi is a wide Excelsior/Corona-class Century news face (x-height 3.4-3.7 pt, stem/x-height 0.22-0.24, ~31 characters a line, bold paragraphs in Century bold); TeX Gyre Schola 400 (GUST Font License) has the letterforms, 0.218, and with 0.03 em tracking the set width. Domine (0.19-0.21) set wider and rounder"}
+  ad: {category: clarendon, font: TeX Gyre Schola, size_pt: 8.0, leading_pt: 9.4, justification: flush-left, indent_em: 0, source: convention}
+  headline: {category: condensed-gothic, font: League Gothic, weight: 400, sizes_pt: [18, 30, 48], caps: true, source: "measured display category"}
+  caption: {font: Archivo Gothic, size_pt: 7.5, italic: false, weight: 700}   # bold gothic cutlines (News Gothic Bold class)
+  small_ad: {category: clarendon, body_font: TeX Gyre Schola, display_font: League Gothic, size_pt: 7.5, leading_pt: 8.4, head_sizes_pt: [14, 22], head_caps: true, box_rule_pt: 1.0, corner: square, justification: flush-left}
+  small_ad_faces:   # [display, body, head weight, head caps, body weight, bold face, bold weight, body scale]: each shop set its own ad
+    - [League Gothic, TeX Gyre Schola, 400, true, null, Archivo Gothic, 800, 1]
+    - [Besley, TeX Gyre Termes, 800, false, null, Besley, 800, 1]
+    - [Archivo Gothic, Archivo Gothic, 800, true, 400, Archivo Wide, 800, 0.95]
+    - [Jost, TeX Gyre Termes, 700, false, null, Jost, 700, 1]
+    - [Archivo Black, TeX Gyre Schola, 400, true, null, Archivo Gothic, 800, 1.05]
+    - [TeX Gyre Bonum, TeX Gyre Bonum, 700, false, null, TeX Gyre Bonum, 700, 1]
+  classified: {font: TeX Gyre Schola, size_pt: 5.8, leading_pt: 6.2}   # agate in the paper's own text face, bold caps leads
+  running_head:
+    {font: Besley, size_pt: 8, template: "PAGE {page}", template_left: "{WEEKDAY}, {MONTH} {day}, {year}", template_right: "SECTION {section}", rule: below,
+     variants: [{}, {template_left: "PAGE {page}", template: "{WEEKDAY}, {MONTH} {day}, {year}", template_right: ""},
+                {template_left: "{section_name}", template: "", template_right: "{WEEKDAY}, {MONTH} {day}, {year}  PAGE {page}"},
+                {template: "{WEEKDAY} EVENING, {MONTH} {day}, {year}", template_left: "{page}", template_right: "{section}-{page}"}]}
+  folio: null
+  irregularity:   # Linotype slugs: measured on Chronicle-Star, 9 May 1961 (baseline sd 0.30 pt per line, tilt sd 0.17 deg)
+    {line_dy_pt: 0.30, line_dx_pt: 0.15, line_tilt_deg: 0.12, column_drift_deg: 0.05, word_space_em: 0.035, display_dy_em: 0.012, display_dx_em: 0.008,
+     paste_deg: 0.15, paste_shift_pt: 1, rule_play_pt: 0.8}   # paste-up: blocks off square (sd, deg) and out of line (sd, pt); box rules that don't quite meet
+  rules: {weight_pt: 0.4, box_pt: 1.0, corner: square, dash_pt: [3, 2], between_ads: true}
+layout:
+  slots: {think-small: quarter, long-copy: half, headline-only: quarter, small-space: small-space, coupon: small-space, catalog: small-space, manual: column}
+  editorial_pictures: photo   # photo: halftones from the photo bank; cut: line cuts; both
+  neighbours: {editorial: 0.6, small_ads: 0.45, howto: 0.1, classified: 0.45, pictures: 0.45}
+  date: {year: 1961}
+  show_through: true

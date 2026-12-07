@@ -1,0 +1,73 @@
+name: riso-then-xerox
+description: >-
+  Two-drum Fluorescent Pink and Federal Blue Risograph print on warm cream Munken stock
+  (organic grain-touch stencil screening, drum misregistration, translucent soy overprint,
+  feed-roller tracks and wet smudge), flattened and run through a 2-generation 1982 Xerox
+  photocopier with faint chromatic ghosting and crisp flatbed scan.
+type_preset: literary-weekly-1960-bw
+dpi: 300.0
+seed: 0
+steps:
+  - substrate:
+      color: [0.96, 0.935, 0.875]
+      yellowing: 0.04
+      edge_yellowing: 0.04
+      grain: 0.028
+      fibres: 0.30
+      mottle: 0.025
+      specks: 0.20
+      flecks: 0.05
+      hairs: 0.08
+      toning: 0.01
+      show_through: 0.03
+  - separate:
+      mode: spot_drums
+      drums:
+        - name: fluorescent-pink
+          color: [0.98, 0.24, 0.52]
+          density: 1.05
+        - name: federal-blue
+          color: [0.11, 0.32, 0.65]
+          density: 1.05
+  - screen:
+      method: stochastic_grain
+      grain: 0.36
+      lpi: 78.0
+  - transfer:
+      misregister:
+        offsets_um:
+          fluorescent-pink: [160.0, -100.0]
+          federal-blue: [-110.0, 95.0]
+        jitter_um: 0.0
+  - deposit:
+      mode: translucent
+      overprint_multiply: 0.96
+      ink_grain: 0.24
+  - sheet_fx:
+      roller_marks:
+        strength: 0.28
+        smudge: 0.18
+  - flatten: {}
+  - sheet_fx:
+      xerox_copy:
+        generations: 2
+        contrast: 1.55
+        gamma: 1.05
+        threshold: 0.48
+        midtone_breakup: 0.42
+        toner_mottle: 0.22
+        speckle: 0.38
+        streaks: 0.30
+        border_shadow: 0.52
+        skew_per_gen_deg: 0.30
+        toner_color: [0.06, 0.06, 0.07]
+        color_ghost: 0.22
+        paper_color: [0.955, 0.952, 0.942]
+  - sheet_fx:
+      scan:
+        blur_um: 11.0
+        noise: 0.004
+        noise_px: 0.7
+        chroma_noise: 0.18
+        lighting_falloff: 0.03
+        edge_shade: 0.03
