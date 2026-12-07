@@ -105,6 +105,12 @@ Run `papel <command> --help` for flags.
 
 ## For Agents
 
+Install the skill into OpenCode, Claude Code, or Codex:
+
+```sh
+npx skills add spookysilly/paper-sim
+```
+
 Every command supports `--json` and deterministic `--seed`. Start with:
 
 ```sh
@@ -112,4 +118,4 @@ papel presets list --json
 papel primitives --json
 ```
 
-See [SKILL.md](SKILL.md) for the full agent operating guide, [FONTS.md](FONTS.md) for pinned font hashes and licenses, and [benchmarks/REPORT.md](benchmarks/REPORT.md) for Rust vs. legacy Python benchmarks.
+See [skills/papel/SKILL.md](skills/papel/SKILL.md) for the agent skill, [FONTS.md](FONTS.md) for pinned font hashes and licenses, and [benchmarks/REPORT.md](benchmarks/REPORT.md) for Rust vs. legacy Python benchmarks.
