@@ -118,4 +118,4 @@ papel presets list --json
 papel primitives --json
 ```
 
-See [skills/papel/SKILL.md](skills/papel/SKILL.md) for the agent skill, [FONTS.md](FONTS.md) for pinned font hashes and licenses, and [benchmarks/REPORT.md](benchmarks/REPORT.md) for Rust vs. legacy Python benchmarks.
+See [skills/papel/SKILL.md](skills/papel/SKILL.md) for the agent skill and [FONTS.md](FONTS.md) for pinned font hashes and licenses.

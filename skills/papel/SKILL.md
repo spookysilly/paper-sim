@@ -1,10 +1,11 @@
 ---
 name: papel
 description: >-
-  Simulate physical printing (CMYK halftones, Risograph drums, silkscreen,
-  letterpress deboss, Xerox photocopies, mimeograph, thermal dither, and
-  vintage publication layouts) with the `papel` CLI. Use whenever creating or
-  iterating on printed posters, ads, zines, sleeves, or physical print effects.
+  Compose physical print simulations (paper stock, custom ink separations,
+  halftones, dithering, Risograph drums, opaque silkscreen, letterpress deboss,
+  photocopy generations, scanner optics) with the `papel` CLI. Use whenever
+  designing or rendering printed posters, ads, zines, sleeves, or physical
+  print treatments.
 ---
 
 # papel
@@ -18,30 +19,47 @@ papel fonts check || papel fonts fetch
 
 ## Non-Negotiable Craft Rules
 
-1. **References on disk first.** Before designing a poster, ad, or graphic campaign, collect real period or print references into a local `refs/` folder with a short `refs/notes.md` recording layout, typography, ink count, and era. Do not draw complex objects, illustrations, or maps from memory—cite specific files from `refs/` in every design brief.
-2. **Design print-native; never fake paper in CSS.** Produce clean, high-contrast artwork (1–4 flat ink plates, crisp typography, or public-domain halftoned photography) and run **every** piece through `papel render`. Never ship raw HTML/CSS screenshots with synthetic CSS noise or paper tints.
-3. **Visual QA before handoff.** Inspect both thumbnails (does the silhouette read at small size?) and 1:1 crops (dots, type edges, misregistration) before showing results. Verify any real-world geometry (maps, racetracks, product silhouettes) against real source data. Cut weak pieces instead of shipping filler.
+1. **References on disk first.** Before designing a poster, ad, or campaign, collect real period/print references into `refs/` with a short `refs/notes.md` noting layout, typography, paper stock, ink count, and screening. Never draw complex objects, illustrations, or maps from memory—cite specific files from `refs/` for every piece.
+2. **Compose from primitives, don't reach for canned filters.** Treat `papel` like a real print shop, not a preset dropdown. Decide the physical process that fits *this* piece—paper stock, exact ink pigments, per-plate screening, transfer imperfections, deposit mode, and secondary passes—and compose a custom pipeline YAML via `papel primitives --json` → `papel render --recipe -`.
+3. **Design print-native; never fake paper in CSS.** Create clean, high-contrast artwork (1–4 flat ink plates, crisp type, or halftoned photography) and run **every** piece through `papel render`. Never ship raw HTML/CSS screenshots with synthetic CSS noise or paper tints.
+4. **Visual QA before handoff.** Inspect both thumbnails (does the silhouette read at small size?) and 1:1 crops (dots, edges, registration, deboss) before showing results. Verify real-world geometry (maps, racetracks, products) against real data. Cut weak pieces instead of padding a gallery.
 
-## Agent Loop (Discover → Render → Inspect)
+## Primitives-First Loop (Discover → Compose → Render → Inspect)
 
-Query live capabilities instead of memorizing flags or preset names:
+Query the live primitive catalog instead of guessing parameter names:
 
 ```sh
-papel presets list --json        # all print processes & vintage presets
-papel primitives --json          # composable pipeline stages & schemas
+papel primitives --json          # all composable stages, params, types & ranges
 papel <subcommand> --help        # exact flags
 ```
 
-**Render into the managed runs store** by omitting `-o`. Each call creates a collision-free bundle under `~/.local/share/papel/runs` (override with `--runs-dir` or `$PAPEL_RUNS_DIR`), indexed in `index.jsonl`:
+Compose a physical pipeline across these stages:
+
+`substrate` → `separate` (`cmyk` | `spot_drums` | `posterize` | `luminance`) → `screen` (`am_halftone` | `stochastic_grain` | `dither` | `threshold_crush` | `flat`) → `transfer` (`misregister` | `ink_bleed` | `squash_halo` | `mesh_tooth` | `woodgrain`) → `deposit` (`translucent` | `opaque` | `deboss_relief`) → `sheet_fx` (`roller_marks` | `spirit_fade` | `thermal_head` | `xerox_copy` | `deboss_sheet` | `dye_bleed` | `scan`) → optional `flatten` (re-print the already-printed sheet in another pass).
+
+Pipe your custom recipe directly via stdin (`--recipe -`). Omit `-o` so `papel` allocates a collision-free bundle in the managed runs store (`~/.local/share/papel/runs`, override with `--runs-dir` or `$PAPEL_RUNS_DIR`):
 
 ```sh
-papel render --preset riso-pink-blue --artwork poster.png --session s1 --tag v1
-papel render --preset cmyk-comic-1964 --artwork poster.png \
-  --append '{"deboss_sheet":{"depth":0.85}}' --session s1 --tag v2
-papel render --recipe presets/recipes/mixed-screen-riso.yaml --artwork poster.png --session s1
+cat <<'EOF' | papel render --recipe - --artwork art.png --session s1 --tag v1
+name: custom-2c-press
+dpi: 300
+seed: 7
+steps:
+  - substrate: { color: [0.95, 0.92, 0.85], fibres: 0.35, grain: 0.03 }
+  - separate:
+      mode: spot_drums
+      drums:
+        - { name: ink_a, color: [0.85, 0.16, 0.14], density: 1.05 }
+        - { name: ink_b, color: [0.08, 0.22, 0.42], density: 1.05 }
+  - screen: { plates: [ink_a], method: am_halftone, lpi: 55, dot_shape: round, angle: 15 }
+  - screen: { plates: [ink_b], method: stochastic_grain, grain: 0.30, lpi: 75 }
+  - transfer: { misregister: { offsets_um: { ink_a: [110, -70], ink_b: [-80, 60] } } }
+  - deposit: { mode: translucent, overprint_multiply: 0.95 }
+  - sheet_fx: { scan: { blur_um: 10, noise: 0.004 } }
+EOF
 ```
 
-**Read back output paths & metadata** (never guess paths or overwrite `out.jpg`):
+Read back exact output paths and metadata from the managed runs store (never overwrite `out.jpg`):
 
 ```sh
 papel runs latest --session s1 --json
@@ -50,11 +68,20 @@ papel runs show <run-id-prefix> --json
 papel runs clean --keep 30
 ```
 
-Pass `--json -` on `render` or `sweep` to stream the full result JSON directly to stdout. Same inputs + `--seed N` produce byte-identical output.
+Pass `--json -` on `render` or `sweep` to stream result JSON to stdout. Same inputs + `--seed N` are byte-identical.
 
-## Choosing a Mode
+## Using Presets as Reference Baselines
 
-- **Existing artwork / posters (`--artwork`):** Start from one of the 9 physical processes (`cmyk-comic-1964`, `cmyk-offset-vintage`, `riso-pink-blue`, `riso-3c-zine`, `screenprint-poster`, `letterpress-broadside`, `xerox-zine-1982`, `mimeograph-ditto-1968`, `thermal-receipt`). Use `--set` to tweak parameters or `--append` to stack extra physical passes.
-- **Custom or hybrid print media (`--recipe`):** Compose arbitrary multi-stage pipelines (`substrate` → `separate` → `screen` → `transfer` → `deposit` → `sheet_fx` → `flatten`). Read [references/recipes.md](references/recipes.md) when writing custom YAML/JSON recipes.
-- **Typeset vintage ads & pages (`--spec`):** Use calibrated publication presets (`literary-weekly-1960-bw`, `science-mechanics-1960-backpage`, `newspaper-1961`, `mail-order-catalog-1963`). Read [references/specs.md](references/specs.md) for the ad-spec YAML schema, sweeps, and `papel score`.
-- **Interactive tuning (`papel-studio`):** Launch `cargo +1.99.1 run --release --manifest-path studio/Cargo.toml` to watch the runs store live, drag sliders, inspect 1:1 loupes, or capture headless UI PNGs (`--screenshot out.png`).
+Presets are starting examples to inspect and remix—not a fixed menu:
+
+```sh
+papel presets list --json
+papel presets export-recipe <name>          # inspect how a classic look is built, then modify
+papel render --preset <name> --artwork art.png --append '{"xerox_copy":{"generations":2}}'
+```
+
+## On-Demand References
+
+- Custom multi-stage recipes, `flatten` chains, and `--set` aliases → [references/recipes.md](references/recipes.md)
+- YAML ad specs (`--spec`), calibrated 1960s publications, `papel sweep`, and `papel score` → [references/specs.md](references/specs.md)
+- Interactive gallery & live slider UI → `cargo +1.99.1 run --release --manifest-path studio/Cargo.toml` (`--screenshot out.png` for headless capture)
