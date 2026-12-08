@@ -35,7 +35,7 @@ struct Cli {
     #[arg(long, value_name = "NAME")]
     preset: Option<String>,
 
-    /// Append composable stack pass(es) on startup (e.g. xerox:2, deboss:0.85, bleed:180, thermal:0.65, roller:0.50)
+    /// Append composable stack pass(es) on startup (e.g. xerox:2, deboss:0.85, thermal:0.65, roller:0.50)
     #[arg(long = "stack", value_name = "PASS[:VAL]")]
     stack: Vec<String>,
 

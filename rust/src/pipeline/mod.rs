@@ -56,7 +56,7 @@ pub struct SheetState {
     pub relief_mask: Option<GrayImg>, // accumulated impression depth mask for debossing
     pub sheet_relief: Option<GrayImg>, // paper crease/fold relief passed to scan_stage
     pub scanned_srgb: Option<RgbImg>, // set when `sheet_fx.scan` runs; cleared by any subsequent sheet_lin mutation
-    pub substrate_lin: Option<[f32; 3]>, // true bare substrate linear RGB (avoids opaque-light-ink misestimation on dark/kraft stock)
+    pub substrate_lin: Option<[f32; 3]>, // true bare substrate linear RGB (prevents misestimation on dark/kraft stock)
     pub dpi: f32,
     pub ppmm: f32,
     pub scale: f32,
@@ -425,9 +425,9 @@ mod tests {
             PipelineStep::Transfer(t) if t.misregister.is_some()
         ));
         assert!(matches!(
-            parse_step_spec(r#"{"deposit":{"mode":"opaque","ink_thickness":0.4}}"#).unwrap(),
+            parse_step_spec(r#"{"deposit":{"mode":"deboss_relief","depth":0.7}}"#).unwrap(),
             PipelineStep::Deposit(DepositStep {
-                mode: DepositMode::Opaque { .. },
+                mode: DepositMode::DebossRelief { .. },
                 ..
             })
         ));
@@ -454,16 +454,8 @@ mod tests {
             PipelineStep::SheetFx(fx) if fx.roller_marks.is_some()
         ));
         assert!(matches!(
-            parse_step_spec(r#"{"spirit_fade":{"fade":0.4}}"#).unwrap(),
-            PipelineStep::SheetFx(fx) if fx.spirit_fade.is_some()
-        ));
-        assert!(matches!(
             parse_step_spec(r#"{"thermal_head":{"nozzle_streaks":0.3}}"#).unwrap(),
             PipelineStep::SheetFx(fx) if fx.thermal_head.is_some()
-        ));
-        assert!(matches!(
-            parse_step_spec(r#"{"dye_bleed":{"bleed_um":120}}"#).unwrap(),
-            PipelineStep::SheetFx(fx) if fx.dye_bleed.is_some()
         ));
         assert!(matches!(
             parse_step_spec(r#"{"scan":{"grey":true}}"#).unwrap(),
@@ -480,10 +472,6 @@ mod tests {
         assert!(matches!(
             parse_step_spec(r#"{"squash_halo":{"strength":0.6}}"#).unwrap(),
             PipelineStep::Transfer(t) if t.squash_halo.is_some()
-        ));
-        assert!(matches!(
-            parse_step_spec(r#"{"mesh_tooth":{"lpi":50}}"#).unwrap(),
-            PipelineStep::Transfer(t) if t.mesh_tooth.is_some()
         ));
         assert!(matches!(
             parse_step_spec(r#"{"woodgrain":{"strength":0.5}}"#).unwrap(),
@@ -617,40 +605,34 @@ steps:
                         trapping: 0.85,
                     },
                 }),
-                PipelineStep::SheetFx(SheetFxStep {
-                    dye_bleed: Some(DyeBleedFx::default()),
-                    ..Default::default()
-                }),
             ],
             ..Default::default()
         };
         let (out_cmyk, _) = render_recipe(&art, &r_cmyk, 1.0, false).unwrap();
         assert_valid_rgb(&out_cmyk);
 
-        // 2. Posterize + flat + mesh_tooth + opaque deposit
-        let r_screen = Recipe {
-            name: "screen-test".to_string(),
+        // 2. SpotDrums + flat screen + translucent deposit
+        let r_flat = Recipe {
+            name: "flat-test".to_string(),
             seed: 22,
             steps: vec![
                 PipelineStep::Substrate(SubstrateStep {
                     color: [0.85, 0.77, 0.64],
                     ..Default::default()
                 }),
-                PipelineStep::Separate(SeparateStep::Posterize {
-                    layers: vec![
-                        PosterizeLayerSpec {
+                PipelineStep::Separate(SeparateStep::SpotDrums {
+                    drums: vec![
+                        SpotDrumSpec {
                             name: "navy".to_string(),
                             color: [0.08, 0.11, 0.19],
-                            opacity: 0.96,
+                            density: 1.0,
                         },
-                        PosterizeLayerSpec {
-                            name: "cream".to_string(),
-                            color: [0.96, 0.88, 0.60],
-                            opacity: 0.95,
+                        SpotDrumSpec {
+                            name: "vermilion".to_string(),
+                            color: [0.84, 0.22, 0.14],
+                            density: 1.0,
                         },
                     ],
-                    paper_threshold: 0.88,
-                    underbase_trap: true,
                 }),
                 PipelineStep::Screen(ScreenStep {
                     plates: None,
@@ -659,23 +641,12 @@ steps:
                         softness: 0.05,
                     },
                 }),
-                PipelineStep::Transfer(TransferStep {
-                    mesh_tooth: Some(MeshToothSpec::default()),
-                    ..Default::default()
-                }),
-                PipelineStep::Deposit(DepositStep {
-                    clear_plates: true,
-                    mode: DepositMode::Opaque {
-                        ink_thickness: 0.35,
-                        light_angle_deg: 135.0,
-                        paper_tooth: 0.10,
-                    },
-                }),
+                PipelineStep::Deposit(DepositStep::default()),
             ],
             ..Default::default()
         };
-        let (out_screen, _) = render_recipe(&art, &r_screen, 1.0, false).unwrap();
-        assert_valid_rgb(&out_screen);
+        let (out_flat, _) = render_recipe(&art, &r_flat, 1.0, false).unwrap();
+        assert_valid_rgb(&out_flat);
 
         // 3. Luminance + accent + squash_halo + woodgrain + deboss_relief
         let r_lp = Recipe {
@@ -704,6 +675,7 @@ steps:
                         width_um: 165.0,
                         light_angle_deg: 135.0,
                         plate_pressure_var: 0.18,
+                        pressure_mm: 35.0,
                     },
                 }),
             ],
@@ -712,7 +684,7 @@ steps:
         let (out_lp, _) = render_recipe(&art, &r_lp, 1.0, false).unwrap();
         assert_valid_rgb(&out_lp);
 
-        // 4. Dither (all 3 algos) + ink_bleed + spirit_fade + thermal_head + deboss_sheet
+        // 4. Dither (all 3 algos) + ink_bleed + thermal_head + deboss_sheet
         for algo in ["atkinson", "floyd-steinberg", "bayer"] {
             let r_th = Recipe {
                 name: format!("dither-{algo}"),
@@ -746,7 +718,6 @@ steps:
                     }),
                     PipelineStep::Deposit(DepositStep::default()),
                     PipelineStep::SheetFx(SheetFxStep {
-                        spirit_fade: Some(SpiritFadeFx::default()),
                         thermal_head: Some(ThermalHeadFx::default()),
                         deboss_sheet: Some(DebossSheetFx::default()),
                         ..Default::default()
@@ -923,8 +894,8 @@ steps:
             .filter(|p| p.category == "process")
             .collect();
         assert!(
-            process_presets.len() >= 9,
-            "expected at least 9 process presets, found {}",
+            process_presets.len() >= 7,
+            "expected at least 7 process presets, found {}",
             process_presets.len()
         );
 
@@ -1014,6 +985,182 @@ steps:
     }
 
     #[test]
+    fn test_primitives_catalog_examples_deserialize_and_match_stages() {
+        let cat = primitives_catalog();
+        let mut all_step_values = Vec::new();
+        let mut expected_stages = Vec::new();
+        let mut transfer_plates_examples = 0usize;
+        let mut screen_plates_examples = 0usize;
+
+        for group in &cat.groups {
+            assert!(
+                !group.primitives.is_empty(),
+                "catalog group {:?} must contain at least one primitive",
+                group.stage
+            );
+            for prim in &group.primitives {
+                let raw_val: serde_json::Value = serde_json::from_str(&prim.example_json)
+                    .unwrap_or_else(|e| {
+                        panic!(
+                            "catalog {}.{} example_json is not valid JSON ({}): {e}",
+                            group.stage, prim.name, prim.example_json
+                        )
+                    });
+
+                let step_from_serde: PipelineStep = serde_json::from_str(&prim.example_json)
+                    .unwrap_or_else(|e| {
+                        panic!(
+                            "serde_json::from_str::<PipelineStep> failed for {}.{} ({}): {e}",
+                            group.stage, prim.name, prim.example_json
+                        )
+                    });
+                assert_eq!(
+                    step_from_serde.stage_name(),
+                    group.stage,
+                    "serde stage mismatch for {}.{}",
+                    group.stage,
+                    prim.name
+                );
+
+                let step_from_spec = parse_step_spec(&prim.example_json).unwrap_or_else(|e| {
+                    panic!(
+                        "parse_step_spec failed for {}.{} ({}): {e:#}",
+                        group.stage, prim.name, prim.example_json
+                    )
+                });
+                assert_eq!(
+                    step_from_spec.stage_name(),
+                    group.stage,
+                    "parse_step_spec stage mismatch for {}.{}",
+                    group.stage,
+                    prim.name
+                );
+
+                match group.stage.as_str() {
+                    "transfer" => {
+                        let obj = raw_val.as_object().unwrap_or_else(|| {
+                            panic!("transfer.{} example_json must be a JSON object", prim.name)
+                        });
+                        assert!(
+                            obj.len() == 1 && obj.contains_key("transfer"),
+                            "transfer.{} example_json must use canonical {{\"transfer\":...}} wrapper, got: {}",
+                            prim.name,
+                            prim.example_json
+                        );
+                        assert_eq!(
+                            prim.shorthand.as_deref(),
+                            Some(prim.name.as_str()),
+                            "transfer.{} must keep shorthand metadata",
+                            prim.name
+                        );
+                        assert!(
+                            prim.params.iter().any(|p| p.name == "plates"),
+                            "transfer.{} must document `plates` filtering",
+                            prim.name
+                        );
+                        if obj["transfer"]
+                            .get("plates")
+                            .and_then(|v| v.as_array())
+                            .is_some_and(|a| !a.is_empty())
+                        {
+                            assert!(
+                                matches!(
+                                    step_from_serde,
+                                    PipelineStep::Transfer(ref t)
+                                        if t.plates.as_ref().is_some_and(|p| !p.is_empty())
+                                ),
+                                "transfer.{} plates filter did not deserialize into TransferStep.plates",
+                                prim.name
+                            );
+                            transfer_plates_examples += 1;
+                        }
+                    }
+                    "sheet_fx" => {
+                        let obj = raw_val.as_object().unwrap_or_else(|| {
+                            panic!("sheet_fx.{} example_json must be a JSON object", prim.name)
+                        });
+                        assert!(
+                            obj.len() == 1 && obj.contains_key("sheet_fx"),
+                            "sheet_fx.{} example_json must use canonical {{\"sheet_fx\":...}} wrapper, got: {}",
+                            prim.name,
+                            prim.example_json
+                        );
+                        assert_eq!(
+                            prim.shorthand.as_deref(),
+                            Some(prim.name.as_str()),
+                            "sheet_fx.{} must keep shorthand metadata",
+                            prim.name
+                        );
+                    }
+                    "screen" => {
+                        let obj = raw_val.as_object().unwrap_or_else(|| {
+                            panic!("screen.{} example_json must be a JSON object", prim.name)
+                        });
+                        assert!(
+                            obj.len() == 1 && obj.contains_key("screen"),
+                            "screen.{} example_json must use canonical {{\"screen\":...}} wrapper, got: {}",
+                            prim.name,
+                            prim.example_json
+                        );
+                        if obj["screen"]
+                            .get("plates")
+                            .and_then(|v| v.as_array())
+                            .is_some_and(|a| !a.is_empty())
+                        {
+                            assert!(
+                                matches!(
+                                    step_from_serde,
+                                    PipelineStep::Screen(ref s)
+                                        if s.plates.as_ref().is_some_and(|p| !p.is_empty())
+                                ),
+                                "screen.{} plates filter did not deserialize into ScreenStep.plates",
+                                prim.name
+                            );
+                            screen_plates_examples += 1;
+                        }
+                    }
+                    _ => {}
+                }
+
+                all_step_values.push(raw_val);
+                expected_stages.push(group.stage.as_str());
+            }
+        }
+
+        assert!(
+            transfer_plates_examples >= 1,
+            "expected at least one transfer example demonstrating `plates` filtering"
+        );
+        assert!(
+            screen_plates_examples >= 2,
+            "expected at least two screen examples demonstrating `plates` filtering"
+        );
+
+        let recipe_json = serde_json::json!({
+            "name": "catalog-all-examples",
+            "steps": all_step_values,
+        })
+        .to_string();
+
+        let recipe_from_serde: Recipe =
+            serde_json::from_str(&recipe_json).expect("deserialize Recipe JSON with all catalog examples");
+        let recipe_from_loader =
+            load_recipe_from_str(&recipe_json).expect("load_recipe_from_str with all catalog examples");
+
+        assert_eq!(recipe_from_serde.steps.len(), expected_stages.len());
+        assert_eq!(recipe_from_loader.steps.len(), expected_stages.len());
+        for ((step_a, step_b), expected_stage) in recipe_from_serde
+            .steps
+            .iter()
+            .zip(recipe_from_loader.steps.iter())
+            .zip(expected_stages.iter())
+        {
+            assert_eq!(step_a.stage_name(), *expected_stage);
+            assert_eq!(step_b.stage_name(), *expected_stage);
+        }
+    }
+
+    #[test]
     fn test_scan_grey_followed_by_deboss_sheet_preserves_grayscale() {
         let art = make_color_blocks_artwork(96, 96);
         let recipe = Recipe {
@@ -1068,7 +1215,7 @@ steps:
     }
 
     #[test]
-    fn test_kraft_opaque_xerox_copy_then_thermal_head_preserves_white_margins() {
+    fn test_kraft_xerox_copy_then_thermal_head_preserves_white_margins() {
         let mut art = PageArtwork {
             size_px: (96, 96),
             dpi: 300.0,
@@ -1099,30 +1246,21 @@ steps:
                 fibres: 0.4,
                 ..Default::default()
             }),
-            PipelineStep::Separate(SeparateStep::Posterize {
-                layers: vec![
-                    PosterizeLayerSpec {
+            PipelineStep::Separate(SeparateStep::SpotDrums {
+                drums: vec![
+                    SpotDrumSpec {
                         name: "charcoal".to_string(),
                         color: [0.09, 0.09, 0.10],
-                        opacity: 0.97,
+                        density: 1.0,
                     },
-                    PosterizeLayerSpec {
+                    SpotDrumSpec {
                         name: "vermilion".to_string(),
                         color: [0.86, 0.20, 0.14],
-                        opacity: 0.96,
+                        density: 1.0,
                     },
                 ],
-                paper_threshold: 0.96,
-                underbase_trap: true,
             }),
-            PipelineStep::Deposit(DepositStep {
-                clear_plates: true,
-                mode: DepositMode::Opaque {
-                    ink_thickness: 0.35,
-                    light_angle_deg: 135.0,
-                    paper_tooth: 0.08,
-                },
-            }),
+            PipelineStep::Deposit(DepositStep::default()),
             PipelineStep::SheetFx(SheetFxStep {
                 xerox_copy: Some(XeroxCopyFx {
                     generations: 1,
@@ -1193,6 +1331,122 @@ steps:
         );
     }
 
+    fn make_solid_and_line_artwork() -> PageArtwork {
+        // 240x240 px at 300 dpi: a 160 px (~13.5 mm) black solid and a 2 px rule.
+        let mut img = RgbImg::filled(240, 240, [1.0, 1.0, 1.0]);
+        for y in 30..190 {
+            for x in 40..200 {
+                img.set(x, y, [0.02, 0.02, 0.02]);
+            }
+        }
+        for x in 20..220 {
+            img.set(x, 215, [0.02, 0.02, 0.02]);
+            img.set(x, 216, [0.02, 0.02, 0.02]);
+        }
+        PageArtwork {
+            size_px: (240, 240),
+            dpi: 300.0,
+            line: HashMap::new(),
+            photo: Vec::new(),
+            spot: HashMap::new(),
+            spot_colors: HashMap::new(),
+            reverse: None,
+            source_rgb: Some(img),
+            name: "solid-and-line".to_string(),
+        }
+    }
+
+    fn ink_lay_recipe(ink_lay: Option<InkLaySpec>, deposit: DepositStep) -> Recipe {
+        let mut steps = vec![
+            PipelineStep::Substrate(SubstrateStep::default()),
+            PipelineStep::Separate(SeparateStep::Luminance {
+                name: "K".to_string(),
+                color: [0.1, 0.1, 0.1],
+                density: 1.0,
+                contrast: 1.0,
+                gamma: 1.0,
+                accent_color: None,
+                accent_name: None,
+            }),
+        ];
+        // Always emit the transfer step so later step seeds line up across variants.
+        steps.push(PipelineStep::Transfer(TransferStep {
+            plates: Some(vec!["K".to_string()]),
+            ink_lay,
+            ..Default::default()
+        }));
+        steps.push(PipelineStep::Deposit(deposit));
+        Recipe {
+            name: "ink-lay".to_string(),
+            seed: 11,
+            steps,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn test_ink_lay_noop_solids_and_thin_lines() {
+        let art = make_solid_and_line_artwork();
+        let deboss = DepositStep {
+            clear_plates: true,
+            mode: DepositMode::DebossRelief {
+                depth: 0.5,
+                width_um: 165.0,
+                light_angle_deg: 135.0,
+                plate_pressure_var: 0.18,
+                pressure_mm: 35.0,
+            },
+        };
+        let lay = InkLaySpec {
+            solid_mottle: 0.3,
+            mottle_mm: 3.0,
+            solid_density: 0.75,
+            pinholes: 200.0,
+            pinhole_clustering: 0.3,
+            ..Default::default()
+        };
+        for deposit in [DepositStep::default(), deboss] {
+            let (base, _) = render_recipe(&art, &ink_lay_recipe(None, deposit.clone()), 1.0, false).unwrap();
+            // Defaults (and the parsed shorthand) are an exact no-op.
+            let (noop, _) = render_recipe(
+                &art,
+                &ink_lay_recipe(Some(InkLaySpec::default()), deposit.clone()),
+                1.0,
+                false,
+            )
+            .unwrap();
+            assert!(base.data == noop.data, "default ink_lay must be a no-op");
+            assert!(matches!(
+                parse_step_spec("ink_lay").unwrap(),
+                PipelineStep::Transfer(ref t) if t.ink_lay.as_ref().is_some_and(|il| il.is_noop())
+            ));
+
+            let (laid, _) = render_recipe(&art, &ink_lay_recipe(Some(lay.clone()), deposit), 1.0, false).unwrap();
+            assert_valid_rgb(&laid);
+            let lum = |img: &RgbImg, x: usize, y: usize| {
+                let i = (y * img.w + x) * 3;
+                0.2126 * img.data[i] + 0.7152 * img.data[i + 1] + 0.0722 * img.data[i + 2]
+            };
+            // Solid interior gets lighter on average (thinner film + pinholes).
+            let (mut sb, mut sl, mut n) = (0.0f64, 0.0f64, 0.0f64);
+            for y in 60..160 {
+                for x in 70..170 {
+                    sb += lum(&base, x, y) as f64;
+                    sl += lum(&laid, x, y) as f64;
+                    n += 1.0;
+                }
+            }
+            assert!(sl / n > sb / n + 0.005, "solid not lightened: {} vs {}", sl / n, sb / n);
+            // The 2 px rule is untouched (no holes, no thinning).
+            for x in 30..210 {
+                for y in [215usize, 216] {
+                    let (b, l) = (lum(&base, x, y), lum(&laid, x, y));
+                    assert!((b - l).abs() < 1e-6, "2px line changed at ({x},{y}): {b} vs {l}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn test_xerox_copy_zero_generations_is_noop() {
         let art = make_color_blocks_artwork(64, 64);
@@ -1253,7 +1507,6 @@ steps:
         for bad_step in [
             r#"{"separate":{"mode":"cmyk","bogus_param":123}}"#,
             r#"{"separate":{"mode":"spot_drums","bogus_param":123}}"#,
-            r#"{"separate":{"mode":"posterize","bogus_param":123}}"#,
             r#"{"separate":{"mode":"luminance","bogus_param":123}}"#,
             r#"{"screen":{"method":"am_halftone","bogus_param":123}}"#,
             r#"{"screen":{"method":"stochastic_grain","bogus_param":123}}"#,
@@ -1261,7 +1514,6 @@ steps:
             r#"{"screen":{"method":"threshold_crush","bogus_param":123}}"#,
             r#"{"screen":{"method":"flat","bogus_param":123}}"#,
             r#"{"deposit":{"mode":"translucent","bogus_param":123}}"#,
-            r#"{"deposit":{"mode":"opaque","bogus_param":123}}"#,
             r#"{"deposit":{"mode":"deboss_relief","bogus_param":123}}"#,
             // Invalid dot_shape & dither algorithm
             r#"{"screen":{"method":"am_halftone","dot_shape":"triangle"}}"#,

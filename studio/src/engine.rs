@@ -1699,7 +1699,7 @@ mod tests {
         custom_recipe.name = "riso-pink-blue".to_string();
         custom_recipe
             .steps
-            .push(pipeline::parse_step_spec(r#"{"spirit_fade":{"fade":0.45}}"#).unwrap());
+            .push(pipeline::parse_step_spec(r#"{"scan":{"noise":0.015}}"#).unwrap());
 
         let source = LoadedSource {
             artwork: art,

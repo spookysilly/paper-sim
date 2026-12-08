@@ -65,6 +65,7 @@ pub fn primitives_catalog() -> PrimitiveCatalog {
                     param("grain", "f32", "0.025", "Fine surface tooth/grain amplitude"),
                     param("fibres", "f32", "0.28", "Visible cellulose pulp fiber density"),
                     param("mottle", "f32", "0.025", "Broad paper formation cloudiness/mottle"),
+                    param("mottle_mm", "f32", "10.0", "Paper mottle blotch size in mm (0.1..)"),
                     param("creases", "i32", "0", "Number of random handling creases"),
                     param("fold", "f32", "0.0", "Physical horizontal center-fold crease strength"),
                     param("specks", "f32", "0.15", "Dark pulp inclusion specks"),
@@ -107,18 +108,6 @@ pub fn primitives_catalog() -> PrimitiveCatalog {
                     ],
                 },
                 PrimitiveInfo {
-                    name: "posterize".to_string(),
-                    kind: "separate".to_string(),
-                    shorthand: None,
-                    description: "Flat posterized CIE Lab spot-color separation with optional dark-under-light underbase trapping (silkscreen style).".to_string(),
-                    example_json: r#"{"separate":{"mode":"posterize","layers":[{"name":"navy","color":[0.08,0.11,0.19]},{"name":"cream","color":[0.96,0.88,0.60]}],"underbase_trap":true}}"#.to_string(),
-                    params: vec![
-                        param("layers", "Vec<PosterizeLayerSpec>", "[]", "Ordered list of {name, color, opacity} opaque screen layers"),
-                        param("paper_threshold", "f32", "0.90", "Luminance threshold above which low-chroma pixels stay bare paper"),
-                        param("underbase_trap", "bool", "true", "Flood and trap darker layers under later lighter layers"),
-                    ],
-                },
-                PrimitiveInfo {
                     name: "luminance".to_string(),
                     kind: "separate".to_string(),
                     shorthand: None,
@@ -145,7 +134,7 @@ pub fn primitives_catalog() -> PrimitiveCatalog {
                     kind: "screen".to_string(),
                     shorthand: None,
                     description: "Amplitude-modulated halftone screening with configurable LPI, dot shape, angles, and dot gain.".to_string(),
-                    example_json: r#"{"screen":{"method":"am_halftone","lpi":65,"dot_shape":"round","dot_gain":0.14}}"#.to_string(),
+                    example_json: r#"{"screen":{"plates":["C","M","Y"],"method":"am_halftone","lpi":65,"dot_shape":"round","dot_gain":0.14}}"#.to_string(),
                     params: vec![
                         param("plates", "Option<Vec<String>>", "null", "Optional plate name subset (null screens all non-unscreened plates)"),
                         param("lpi", "f32", "65.0", "Screen frequency in lines per inch"),
@@ -176,7 +165,7 @@ pub fn primitives_catalog() -> PrimitiveCatalog {
                     kind: "screen".to_string(),
                     shorthand: None,
                     description: "1-bit error-diffusion or ordered dithering resampled at physical dot pitch.".to_string(),
-                    example_json: r#"{"screen":{"method":"dither","algorithm":"atkinson","dot_px":2.0,"contrast":1.15}}"#.to_string(),
+                    example_json: r#"{"screen":{"plates":["ink"],"method":"dither","algorithm":"atkinson","dot_px":2.0,"contrast":1.15}}"#.to_string(),
                     params: vec![
                         param("plates", "Option<Vec<String>>", "null", "Optional plate name subset"),
                         param("algorithm", "String", "\"atkinson\"", "Dither algorithm: atkinson | floyd-steinberg | bayer"),
@@ -203,7 +192,7 @@ pub fn primitives_catalog() -> PrimitiveCatalog {
                     kind: "screen".to_string(),
                     shorthand: None,
                     description: "Pass-through continuous coverage or optional soft threshold cut.".to_string(),
-                    example_json: r#"{"screen":{"method":"flat","threshold":0.5,"softness":0.05}}"#.to_string(),
+                    example_json: r#"{"screen":{"plates":["black","vermilion"],"method":"flat","threshold":0.5,"softness":0.05}}"#.to_string(),
                     params: vec![
                         param("plates", "Option<Vec<String>>", "null", "Optional plate name subset"),
                         param("threshold", "Option<f32>", "null", "Optional cut threshold (null = pass-through)"),
@@ -214,15 +203,16 @@ pub fn primitives_catalog() -> PrimitiveCatalog {
         },
         PrimitiveGroup {
             stage: "transfer".to_string(),
-            description: "Apply physical plate-to-sheet transfer defects (misregistration, bleed, squash halo, mesh tooth, woodgrain).".to_string(),
+            description: "Apply physical plate-to-sheet transfer defects (misregistration, bleed, squash halo, woodgrain, ink lay), optionally scoped via plates on the enclosing transfer step.".to_string(),
             primitives: vec![
                 PrimitiveInfo {
                     name: "misregister".to_string(),
                     kind: "transfer".to_string(),
                     shorthand: Some("misregister".to_string()),
                     description: "Per-plate physical registration shift and deterministic random jitter in micrometers.".to_string(),
-                    example_json: r#"{"misregister":{"offsets_um":{"C":[160,-110],"M":[-120,140]},"jitter_um":25}}"#.to_string(),
+                    example_json: r#"{"transfer":{"misregister":{"offsets_um":{"C":[160,-110],"M":[-120,140]},"jitter_um":25}}}"#.to_string(),
                     params: vec![
+                        param("plates", "Option<Vec<String>>", "null", "Optional plate name subset on the enclosing transfer step (null applies to all plates)"),
                         param("offset_um", "Option<[f32; 2]>", "null", "Uniform [dx, dy] shift in micrometers"),
                         param("offsets_um", "Map<String, [f32; 2]>", "{}", "Per-plate [dx, dy] shifts in micrometers"),
                         param("jitter_um", "f32", "0.0", "Deterministic random per-plate jitter amplitude in micrometers"),
@@ -233,8 +223,9 @@ pub fn primitives_catalog() -> PrimitiveCatalog {
                     kind: "transfer".to_string(),
                     shorthand: Some("ink_bleed".to_string()),
                     description: "Dual-scale capillary ink bleed with anisotropic paper-fiber wicking and edge roughness.".to_string(),
-                    example_json: r#"{"ink_bleed":{"bleed_um":110,"fiber_wick":0.35,"edge_roughness_um":6}}"#.to_string(),
+                    example_json: r#"{"transfer":{"plates":["black"],"ink_bleed":{"bleed_um":110,"fiber_wick":0.35,"edge_roughness_um":6}}}"#.to_string(),
                     params: vec![
+                        param("plates", "Option<Vec<String>>", "null", "Optional plate name subset on the enclosing transfer step (null applies to all plates)"),
                         param("bleed_um", "f32", "85.0", "Capillary bleed radius in micrometers"),
                         param("fiber_wick", "f32", "0.30", "Anisotropic horizontal paper-fiber wicking strength"),
                         param("edge_roughness_um", "f32", "6.0", "Fine edge roughness amplitude in micrometers"),
@@ -245,23 +236,11 @@ pub fn primitives_catalog() -> PrimitiveCatalog {
                     kind: "transfer".to_string(),
                     shorthand: Some("squash_halo".to_string()),
                     description: "Letterpress outer-rim ink squash bead and subtle press spread (modulates plate density_mod).".to_string(),
-                    example_json: r#"{"squash_halo":{"strength":0.6,"rim_width_um":45}}"#.to_string(),
+                    example_json: r#"{"transfer":{"plates":["black","vermilion"],"squash_halo":{"strength":0.6,"rim_width_um":45}}}"#.to_string(),
                     params: vec![
+                        param("plates", "Option<Vec<String>>", "null", "Optional plate name subset on the enclosing transfer step (null applies to all plates)"),
                         param("strength", "f32", "0.55", "Rim bead intensity (0..1.5)"),
                         param("rim_width_um", "f32", "45.0", "Characteristic rim width in micrometers"),
-                    ],
-                },
-                PrimitiveInfo {
-                    name: "mesh_tooth".to_string(),
-                    kind: "transfer".to_string(),
-                    shorthand: Some("mesh_tooth".to_string()),
-                    description: "Woven silkscreen mesh edge micro-serration and directional squeegee pull streaking.".to_string(),
-                    example_json: r#"{"mesh_tooth":{"lpi":55,"roughness":0.42,"squeegee_streaks":0.2,"squeegee_angle_deg":90}}"#.to_string(),
-                    params: vec![
-                        param("lpi", "f32", "55.0", "Mesh frequency in lines per inch"),
-                        param("roughness", "f32", "0.40", "Edge serration amplitude (0..1)"),
-                        param("squeegee_streaks", "f32", "0.18", "Directional squeegee pull streaking (0..1)"),
-                        param("squeegee_angle_deg", "f32", "90.0", "Squeegee pull direction in degrees"),
                     ],
                 },
                 PrimitiveInfo {
@@ -269,11 +248,29 @@ pub fn primitives_catalog() -> PrimitiveCatalog {
                     kind: "transfer".to_string(),
                     shorthand: Some("woodgrain".to_string()),
                     description: "Anisotropic woodblock grain veins carved into large solid inked regions.".to_string(),
-                    example_json: r#"{"woodgrain":{"strength":0.4,"min_area_px":12,"angle_deg":0}}"#.to_string(),
+                    example_json: r#"{"transfer":{"plates":["black","red"],"woodgrain":{"strength":0.4,"min_area_px":12,"angle_deg":0}}}"#.to_string(),
                     params: vec![
+                        param("plates", "Option<Vec<String>>", "null", "Optional plate name subset on the enclosing transfer step (null applies to all plates)"),
                         param("strength", "f32", "0.38", "Woodgrain pore strength (0..1.5)"),
                         param("min_area_px", "f32", "12.0", "Minimum solid block area threshold (keeps thin text clean)"),
                         param("angle_deg", "f32", "0.0", "Woodgrain fiber orientation in degrees"),
+                    ],
+                },
+                PrimitiveInfo {
+                    name: "ink_lay".to_string(),
+                    kind: "transfer".to_string(),
+                    shorthand: Some("ink_lay".to_string()),
+                    description: "Uneven ink lay inside solids: cloudy film mottle, thin film, pinholes and roller starvation (modulates plate density_mod/coverage, weighted by distance inside solids so thin lines and small type stay intact). Place before screen; all defaults = no-op.".to_string(),
+                    example_json: r#"{"transfer":{"plates":["K"],"ink_lay":{"solid_mottle":0.12,"mottle_mm":5,"solid_density":0.9,"pinholes":4,"pinhole_clustering":0.3}}}"#.to_string(),
+                    params: vec![
+                        param("plates", "Option<Vec<String>>", "null", "Optional plate name subset on the enclosing transfer step (null applies to all plates)"),
+                        param("solid_mottle", "f32", "0.0", "Cloudy ink-film density unevenness inside solids (0..1)"),
+                        param("mottle_mm", "f32", "5.0", "Mottle blotch size in mm (0.2..200)"),
+                        param("solid_density", "f32", "1.0", "Ink film density in solids wider than ~0.6 mm (<1 lets paper show; 0.1..2)"),
+                        param("pinholes", "f32", "0.0", "Pinholes per cm² of solid interior"),
+                        param("pinhole_clustering", "f32", "0.0", "Cluster pinholes into patches (0..1)"),
+                        param("starvation", "f32", "0.0", "Ink-starvation streak strength (0..1)"),
+                        param("starvation_dir", "String", "\"y\"", "Streak direction: x | y"),
                     ],
                 },
             ],
@@ -296,19 +293,6 @@ pub fn primitives_catalog() -> PrimitiveCatalog {
                     ],
                 },
                 PrimitiveInfo {
-                    name: "opaque".to_string(),
-                    kind: "deposit".to_string(),
-                    shorthand: None,
-                    description: "Opaque plastisol/acrylic alpha overprint (later plates cover darker plates underneath) with raised-ink bevel and paper-tooth pinholes.".to_string(),
-                    example_json: r#"{"deposit":{"mode":"opaque","ink_thickness":0.35,"light_angle_deg":135,"paper_tooth":0.08}}"#.to_string(),
-                    params: vec![
-                        param("clear_plates", "bool", "true", "Clear plate stack after depositing"),
-                        param("ink_thickness", "f32", "0.35", "Raised ink perimeter bevel strength (0..1)"),
-                        param("light_angle_deg", "f32", "135.0", "Directional lighting angle in degrees"),
-                        param("paper_tooth", "f32", "0.08", "Paper-tooth texture and micro-pinhole amplitude"),
-                    ],
-                },
-                PrimitiveInfo {
                     name: "deboss_relief".to_string(),
                     kind: "deposit".to_string(),
                     shorthand: None,
@@ -320,6 +304,7 @@ pub fn primitives_catalog() -> PrimitiveCatalog {
                         param("width_um", "f32", "165.0", "Bevel/indentation shoulder width in micrometers"),
                         param("light_angle_deg", "f32", "135.0", "Raking light angle in degrees (135 = top-left)"),
                         param("plate_pressure_var", "f32", "0.18", "Broad platen impression pressure variation"),
+                        param("pressure_mm", "f32", "35.0", "Platen pressure variation wavelength in mm (0.5..500)"),
                     ],
                 },
             ],
@@ -333,21 +318,10 @@ pub fn primitives_catalog() -> PrimitiveCatalog {
                     kind: "sheet_fx".to_string(),
                     shorthand: Some("roller_marks".to_string()),
                     description: "Risograph twin vertical feed-roller tire-tread tracks and directional +y wet ink rub-off smudge.".to_string(),
-                    example_json: r#"{"roller_marks":{"strength":0.28,"smudge":0.18}}"#.to_string(),
+                    example_json: r#"{"sheet_fx":{"roller_marks":{"strength":0.28,"smudge":0.18}}}"#.to_string(),
                     params: vec![
                         param("strength", "f32", "0.25", "Rubber feed-roller tire-tread track strength"),
                         param("smudge", "f32", "0.15", "Directional +y wet ink smudge strength"),
-                    ],
-                },
-                PrimitiveInfo {
-                    name: "spirit_fade".to_string(),
-                    kind: "sheet_fx".to_string(),
-                    shorthand: Some("spirit_fade".to_string()),
-                    description: "Uneven alcohol spirit-roller fade and progressive margin washout toward sheet paper white.".to_string(),
-                    example_json: r#"{"spirit_fade":{"fade":0.32,"edge_washout":0.28}}"#.to_string(),
-                    params: vec![
-                        param("fade", "f32", "0.32", "Uneven drum moisture fade amplitude"),
-                        param("edge_washout", "f32", "0.28", "Progressive margin edge washout strength"),
                     ],
                 },
                 PrimitiveInfo {
@@ -355,7 +329,7 @@ pub fn primitives_catalog() -> PrimitiveCatalog {
                     kind: "sheet_fx".to_string(),
                     shorthand: Some("thermal_head".to_string()),
                     description: "Horizontal thermal printhead heat-banding, vertical dead/hot nozzle streaks, and leuco-dye contrast fade.".to_string(),
-                    example_json: r#"{"thermal_head":{"heat_banding":0.2,"nozzle_streaks":0.3,"fade":0.12,"dot_px":2.0}}"#.to_string(),
+                    example_json: r#"{"sheet_fx":{"thermal_head":{"heat_banding":0.2,"nozzle_streaks":0.3,"fade":0.12,"dot_px":2.0}}}"#.to_string(),
                     params: vec![
                         param("heat_banding", "f32", "0.18", "Horizontal printhead heat banding + hysteresis"),
                         param("nozzle_streaks", "f32", "0.25", "Vertical dead/weak and hot nozzle streaks"),
@@ -368,7 +342,7 @@ pub fn primitives_catalog() -> PrimitiveCatalog {
                     kind: "sheet_fx".to_string(),
                     shorthand: Some("xerox_copy".to_string()),
                     description: "Physically re-copies the current sheet through 1..=6 Xerox photocopy generations onto fresh copy stock with auto paper-white normalization and optional chromatic ghost.".to_string(),
-                    example_json: r#"{"xerox_copy":{"generations":2,"contrast":1.65,"color_ghost":0.15}}"#.to_string(),
+                    example_json: r#"{"sheet_fx":{"xerox_copy":{"generations":2,"contrast":1.65,"color_ghost":0.15}}}"#.to_string(),
                     params: vec![
                         param("generations", "u32", "2", "Number of photocopy generations (1..=6)"),
                         param("contrast", "f32", "1.65", "Photoconductor contrast steepness"),
@@ -390,7 +364,7 @@ pub fn primitives_catalog() -> PrimitiveCatalog {
                     kind: "sheet_fx".to_string(),
                     shorthand: Some("deboss_sheet".to_string()),
                     description: "Raking-light physical deboss indentation using accumulated relief_mask or auto-derived from ink darkness on the sheet.".to_string(),
-                    example_json: r#"{"deboss_sheet":{"depth":0.75,"light_angle_deg":135,"width_um":165}}"#.to_string(),
+                    example_json: r#"{"sheet_fx":{"deboss_sheet":{"depth":0.75,"light_angle_deg":135,"width_um":165}}}"#.to_string(),
                     params: vec![
                         param("depth", "f32", "0.75", "Deboss indentation depth"),
                         param("light_angle_deg", "f32", "135.0", "Raking light direction in degrees"),
@@ -398,22 +372,11 @@ pub fn primitives_catalog() -> PrimitiveCatalog {
                     ],
                 },
                 PrimitiveInfo {
-                    name: "dye_bleed".to_string(),
-                    kind: "sheet_fx".to_string(),
-                    shorthand: Some("dye_bleed".to_string()),
-                    description: "Sheet-level capillary dye bleed and anisotropic paper-fiber wicking across all colored inks on the sheet.".to_string(),
-                    example_json: r#"{"dye_bleed":{"bleed_um":110,"fiber_wick":0.35}}"#.to_string(),
-                    params: vec![
-                        param("bleed_um", "f32", "110.0", "Capillary bleed radius in micrometers"),
-                        param("fiber_wick", "f32", "0.35", "Anisotropic paper-fiber wicking strength"),
-                    ],
-                },
-                PrimitiveInfo {
                     name: "scan".to_string(),
                     kind: "sheet_fx".to_string(),
                     shorthand: Some("scan".to_string()),
                     description: "Flatbed scanner optics, lighting falloff, fold relief shading, sensor noise, optional grayscale collapse, and JPEG roundtrip.".to_string(),
-                    example_json: r#"{"scan":{"blur_um":18,"noise":0.005,"skew_deg":0.2}}"#.to_string(),
+                    example_json: r#"{"sheet_fx":{"scan":{"blur_um":18,"noise":0.005,"skew_deg":0.2}}}"#.to_string(),
                     params: vec![
                         param("blur_um", "f32", "18.0", "Scanner optics blur in micrometers"),
                         param("noise", "f32", "0.005", "Luma sensor noise amplitude"),

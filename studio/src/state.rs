@@ -1849,7 +1849,7 @@ mod tests {
         let mut custom_recipe = papel::pipeline::export_preset_to_recipe(&base_params);
         custom_recipe.name = "riso-pink-blue".to_string();
         custom_recipe.steps.push(
-            papel::pipeline::parse_step_spec(r#"{"spirit_fade":{"fade":0.5}}"#).unwrap(),
+            papel::pipeline::parse_step_spec(r#"{"scan":{"noise":0.015}}"#).unwrap(),
         );
         let expected_steps = custom_recipe.steps.len();
 
@@ -1922,11 +1922,11 @@ mod tests {
         );
 
         let base_params = papel::model::load_preset("riso-pink-blue").unwrap();
-        let spirit_step =
-            papel::pipeline::parse_step_spec(r#"{"spirit_fade":{"fade":0.55}}"#).unwrap();
+        let scan_step =
+            papel::pipeline::parse_step_spec(r#"{"scan":{"noise":0.015}}"#).unwrap();
         let mut studio_stack = StackPasses::default();
         studio_stack.apply_cli_spec("deboss:0.80").unwrap();
-        let mut appended = vec![spirit_step];
+        let mut appended = vec![scan_step];
         appended.extend(studio_stack.to_pipeline_steps());
 
         let mut source = base_state.source_cache.get(&sample.run_id).cloned().unwrap();
@@ -1964,7 +1964,7 @@ mod tests {
 
         let cli = state.current_cli_command().expect("cli command");
         assert!(cli.contains("--block"), "expected --block in {cli}");
-        assert!(cli.contains("spirit_fade"), "expected spirit_fade in {cli}");
+        assert!(cli.contains("scan"), "expected scan in {cli}");
         assert!(cli.contains("deboss_sheet"), "expected deboss_sheet in {cli}");
 
         // Save from Studio and reload again to verify full round-trip preservation.
@@ -1988,7 +1988,7 @@ mod tests {
         assert_eq!(rs.extra_appended_steps.len(), 1);
         assert!(rs.stack_passes.deboss_relief);
         let cli2 = reloaded.current_cli_command().expect("reloaded cli");
-        assert!(cli2.contains("spirit_fade"), "expected spirit_fade after resave in {cli2}");
+        assert!(cli2.contains("scan"), "expected scan after resave in {cli2}");
         assert!(cli2.contains("deboss_sheet"), "expected deboss_sheet after resave in {cli2}");
 
         let _ = std::fs::remove_dir_all(&dir);

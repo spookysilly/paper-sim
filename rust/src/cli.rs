@@ -173,6 +173,18 @@ struct RenderArgs {
     #[arg(long, value_name = "PNG", conflicts_with = "spec")]
     artwork: Option<PathBuf>,
 
+    /// Spot-ink separation map (JSON '{"K":"#000","R":"#d8281e"}' or 'K=#000,R=#d8281e') for fitted publication presets
+    #[arg(long, value_name = "SPEC")]
+    inks: Option<String>,
+
+    /// Override paper stock color (#rrggbb, rrggbb, #rgb, or r,g,b floats) for --preset renders
+    #[arg(long, value_name = "COLOR")]
+    paper: Option<String>,
+
+    /// Black (K) ink density multiplier (default 1.0) for --preset renders
+    #[arg(long, value_name = "FLOAT")]
+    kd: Option<f32>,
+
     /// Render just the ad block
     #[arg(long, conflicts_with = "page")]
     block: bool,
@@ -804,20 +816,6 @@ fn active_process_summary(prm: &PressParams) -> Option<String> {
             prm.letterpress.squash_halo,
             prm.letterpress.woodgrain
         )),
-        "screenprint" => Some(format!(
-            "screenprint ({} layer(s), mesh_lpi {:.1}, roughness {:.2}, squeegee_streak {:.2})",
-            prm.screenprint.layers.len(),
-            prm.screenprint.mesh_lpi,
-            prm.screenprint.mesh_roughness,
-            prm.screenprint.squeegee_streak
-        )),
-        "mimeograph" => Some(format!(
-            "mimeograph (bleed_um {:.1}, spirit_fade {:.2}, edge_washout {:.2}, density {:.2})",
-            prm.mimeograph.bleed_um,
-            prm.mimeograph.spirit_fade,
-            prm.mimeograph.edge_washout,
-            prm.mimeograph.density
-        )),
         "thermal" => Some(format!(
             "thermal (dither {}, dot_px {:.1}, heat_banding {:.2}, nozzle_streaks {:.2})",
             prm.thermal.dither,
@@ -1111,6 +1109,23 @@ fn cmd_render(args: RenderArgs) -> Result<()> {
 fn cmd_render_with_stdin<R: Read>(args: RenderArgs, mut stdin_reader: R) -> Result<()> {
     let t_total = Instant::now();
     validate_quality(args.quality)?;
+    if args.inks.is_some() {
+        if args.recipe.is_some() {
+            bail!("--inks is for fitted publication --preset renders, not --recipe (use separate.mode=spot_drums in recipes)");
+        }
+        if args.artwork.is_none() {
+            bail!("--inks requires --artwork <PNG>");
+        }
+    }
+    if args.paper.is_some() && args.recipe.is_some() {
+        bail!("--paper is for --preset renders (set substrate.color in your --recipe or via --set steps.0.substrate.color=...)");
+    }
+    if let Some(kd) = args.kd {
+        validate_positive_f32("--kd", kd)?;
+        if args.recipe.is_some() {
+            bail!("--kd is for --preset renders (set plate density in your --recipe)");
+        }
+    }
     validate_render_inputs(args.spec.as_deref(), args.artwork.as_deref())?;
     if let Some(d) = args.dpi {
         validate_positive_f32("--dpi", d)?;
@@ -1148,6 +1163,7 @@ fn cmd_render_with_stdin<R: Read>(args: RenderArgs, mut stdin_reader: R) -> Resu
     let mut recipe_meta_val: Option<Value> = None;
     let mut recipe_path_meta: Option<Option<String>> = None;
     let mut appended_steps_meta: Option<Value> = None;
+    let mut ink_coverage_meta: Option<Value> = None;
 
     if let Some(ref preset_name) = args.preset {
         let mut prm = crate::model::load_preset(preset_name)?;
@@ -1155,20 +1171,74 @@ fn cmd_render_with_stdin<R: Read>(args: RenderArgs, mut stdin_reader: R) -> Resu
         if let Some(s) = args.seed {
             prm.page.seed = validate_seed(s)?;
         }
+        if let Some(ref paper_raw) = args.paper {
+            prm.paper.color = crate::spot::parse_color_spec("--paper", paper_raw)?;
+        }
+        if let Some(kd) = args.kd {
+            let entry = prm.press.ink_density.entry("K".to_string()).or_insert(1.0);
+            *entry *= kd;
+        }
         seed = prm.page.seed as i64;
-        let layout_dpi = compute_layout_dpi(&prm, args.dpi, &args.set);
 
-        let t0 = Instant::now();
-        gen = generate_for_preset(
-            &prm,
-            spec.as_ref(),
-            args.artwork.as_deref(),
-            layout_mode,
-            seed,
-            layout_dpi,
-            args.slot.as_deref(),
-        )?;
-        t_set = t0.elapsed().as_secs_f64();
+        if let Some(ref inks_raw) = args.inks {
+            if prm.has_custom_process() {
+                bail!(
+                    "--inks is for fitted publication presets (e.g. literary-weekly-1960-bw), not custom process preset {:?} ({})",
+                    prm.name,
+                    prm.active_process_name().unwrap_or("custom")
+                );
+            }
+            let parsed_inks = crate::spot::parse_inks_spec(inks_raw)?;
+            prm.press.process = if parsed_inks.len() <= 2 {
+                "spot".to_string()
+            } else {
+                "process".to_string()
+            };
+            let set_has_dpi = args.set.iter().any(|item| {
+                let key = item.split('=').next().unwrap_or("").trim();
+                matches!(key, "dpi" | "page.dpi")
+            });
+            let spot_dpi = if let Some(d) = args.dpi {
+                d
+            } else if set_has_dpi {
+                prm.page.dpi
+            } else {
+                300.0
+            };
+            validate_positive_f32("page.dpi", spot_dpi)?;
+
+            let t0 = Instant::now();
+            let art_path = args.artwork.as_deref().unwrap();
+            let unmix = crate::spot::load_and_unmix_artwork(art_path, &parsed_inks, spot_dpi)?;
+            for w in &unmix.warnings {
+                eprintln!("warning: {w}");
+            }
+            let mut cov_map = Map::new();
+            for (name, frac) in &unmix.ink_coverage {
+                cov_map.insert(name.clone(), json!(round_dp(*frac, 6)));
+            }
+            ink_coverage_meta = Some(Value::Object(cov_map));
+            let (aw, ah) = unmix.artwork.size_px;
+            gen = crate::typeset::GeneratedPage {
+                artwork: unmix.artwork,
+                slot: "spot".to_string(),
+                ad_rect: Some([0, 0, aw as i32, ah as i32]),
+            };
+            t_set = t0.elapsed().as_secs_f64();
+        } else {
+            let layout_dpi = compute_layout_dpi(&prm, args.dpi, &args.set);
+            let t0 = Instant::now();
+            gen = generate_for_preset(
+                &prm,
+                spec.as_ref(),
+                args.artwork.as_deref(),
+                layout_mode,
+                seed,
+                layout_dpi,
+                args.slot.as_deref(),
+            )?;
+            t_set = t0.elapsed().as_secs_f64();
+        }
 
         t1 = Instant::now();
         let (aw, ah) = gen.artwork.size_px;
@@ -1192,6 +1262,8 @@ fn cmd_render_with_stdin<R: Read>(args: RenderArgs, mut stdin_reader: R) -> Resu
             let mut full_equivalent_recipe = crate::pipeline::export_preset_to_recipe(&prm);
             if let Some(d) = args.dpi {
                 full_equivalent_recipe.dpi = d;
+            } else if args.inks.is_some() {
+                full_equivalent_recipe.dpi = gen.artwork.dpi;
             }
             full_equivalent_recipe
                 .steps
@@ -1349,6 +1421,9 @@ fn cmd_render_with_stdin<R: Read>(args: RenderArgs, mut stdin_reader: R) -> Resu
         }
         if let Some(app_val) = appended_steps_meta {
             obj.insert("appended_steps".to_string(), app_val);
+        }
+        if let Some(ic) = ink_coverage_meta {
+            obj.insert("ink_coverage".to_string(), ic);
         }
         if let Some(ref b) = bundle {
             obj.insert("run_id".to_string(), json!(b.run_id));
@@ -3819,14 +3894,12 @@ steps:
     }
 
     #[test]
-    fn test_all_five_showcase_recipes_load_and_render_cleanly() {
+    fn test_all_showcase_recipes_load_and_render_cleanly() {
         let recipes_dir = crate::model::presets_dir().join("recipes");
         let expected = [
             "riso-then-xerox",
             "cmyk-letterpress-deboss",
             "mixed-screen-riso",
-            "silkscreen-thermal-kraft",
-            "ditto-zine-xerox",
         ];
 
         let tmp = std::env::temp_dir().join(format!(
@@ -3950,5 +4023,224 @@ steps:
             }) => assert_eq!(dir, PathBuf::from("/tmp/my-fonts")),
             _ => panic!("expected Fonts Export"),
         }
+    }
+
+    #[test]
+    fn test_render_fitted_spot_plate_press_end_to_end() {
+        let tmp = std::env::temp_dir().join(format!(
+            "papel-spot-press-e2e-{}",
+            store::generate_run_id()
+        ));
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        // Build a 96x120 poster PNG with white background, black text block, and red graphic block.
+        let art_path = tmp.join("poster.png");
+        let (w, h) = (96usize, 120usize);
+        let mut poster = RgbImg::filled(w, h, [1.0, 1.0, 1.0]);
+        for y in 12..52 {
+            for x in 12..84 {
+                poster.set(x, y, [0.0, 0.0, 0.0]);
+            }
+        }
+        for y in 64..104 {
+            for x in 12..84 {
+                poster.set(x, y, [216.0 / 255.0, 40.0 / 255.0, 30.0 / 255.0]);
+            }
+        }
+        crate::img::save_rgb_image(&art_path, &poster, 95).unwrap();
+
+        let out_jpg = tmp.join("out.jpg");
+        let out_json = tmp.join("out.json");
+        let cli = Cli::try_parse_from([
+            "papel",
+            "render",
+            "--preset",
+            "literary-weekly-1960-bw",
+            "--artwork",
+            art_path.to_str().unwrap(),
+            "--inks",
+            r##"{"K":"#000000","R":"#d8281e"}"##,
+            "--paper",
+            "#e8dcbd",
+            "--kd",
+            "1.6",
+            "--seed",
+            "7",
+            "--no-realism",
+            "-o",
+            out_jpg.to_str().unwrap(),
+            "--json",
+            out_json.to_str().unwrap(),
+        ])
+        .unwrap();
+        match cli.command {
+            Commands::Render(r) => cmd_render_with_stdin(r, &[][..]).unwrap(),
+            _ => panic!("expected Render"),
+        }
+
+        assert!(out_jpg.is_file(), "rendered output image missing");
+        assert!(out_json.is_file(), "sidecar JSON missing");
+        let rendered = crate::img::load_rgb_image(&out_jpg).unwrap();
+        assert_eq!((rendered.w, rendered.h), (w, h));
+
+        let doc: Value =
+            serde_json::from_str(&std::fs::read_to_string(&out_json).unwrap()).unwrap();
+        assert_eq!(doc["preset"], json!("literary-weekly-1960-bw"));
+        assert_eq!(doc["seed"], json!(7));
+        assert_eq!(doc["page"]["size_px"], json!([w, h]));
+        assert_eq!(doc["page"]["image_px"], json!([w, h]));
+        assert_eq!(doc["page"]["dpi"], json!(300.0));
+        assert_eq!(doc["page"]["slot"], json!("spot"));
+        assert!(doc["realism"].is_null());
+
+        let cov = doc["ink_coverage"]
+            .as_object()
+            .expect("ink_coverage object missing");
+        let k_cov = cov["K"].as_f64().expect("K coverage missing");
+        let r_cov = cov["R"].as_f64().expect("R coverage missing");
+        assert!(k_cov > 0.2 && k_cov < 0.3, "unexpected K coverage: {k_cov}");
+        assert!(r_cov > 0.2 && r_cov < 0.3, "unexpected R coverage: {r_cov}");
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_render_spot_plate_flags_validation_and_paper_standalone() {
+        let (tmp, art_path, preset_path) = setup_tiny_test_fixtures("spot-flags-validation");
+        let recipe_path = tmp.join("mini.yaml");
+        std::fs::write(
+            &recipe_path,
+            "name: mini\ndpi: 100\nsteps:\n  - substrate: {}\n",
+        )
+        .unwrap();
+
+        // 1. --inks without --artwork
+        let c = Cli::try_parse_from([
+            "papel",
+            "render",
+            "--preset",
+            "literary-weekly-1960-bw",
+            "--inks",
+            "K=#000,R=#d8281e",
+        ])
+        .unwrap();
+        let err = dispatch(c).unwrap_err().to_string();
+        assert!(
+            err.contains("--inks requires --artwork"),
+            "unexpected err: {err}"
+        );
+
+        // 2. --inks with --recipe
+        let c = Cli::try_parse_from([
+            "papel",
+            "render",
+            "--recipe",
+            recipe_path.to_str().unwrap(),
+            "--artwork",
+            art_path.to_str().unwrap(),
+            "--inks",
+            "K=#000,R=#d8281e",
+        ])
+        .unwrap();
+        let err = dispatch(c).unwrap_err().to_string();
+        assert!(
+            err.contains("--inks is for fitted publication --preset renders"),
+            "unexpected err: {err}"
+        );
+
+        // 3. --inks with custom process preset (riso-pink-blue)
+        let c = Cli::try_parse_from([
+            "papel",
+            "render",
+            "--preset",
+            "riso-pink-blue",
+            "--artwork",
+            art_path.to_str().unwrap(),
+            "--inks",
+            "K=#000,R=#d8281e",
+            "--no-realism",
+        ])
+        .unwrap();
+        let err = dispatch(c).unwrap_err().to_string();
+        assert!(
+            err.contains("--inks is for fitted publication presets") && err.contains("riso"),
+            "unexpected err: {err}"
+        );
+
+        // 4. --paper and --kd rejected with --recipe
+        let c = Cli::try_parse_from([
+            "papel",
+            "render",
+            "--recipe",
+            recipe_path.to_str().unwrap(),
+            "--artwork",
+            art_path.to_str().unwrap(),
+            "--paper",
+            "#e8dcbd",
+        ])
+        .unwrap();
+        let err = dispatch(c).unwrap_err().to_string();
+        assert!(err.contains("--paper is for --preset"), "unexpected err: {err}");
+
+        let c = Cli::try_parse_from([
+            "papel",
+            "render",
+            "--recipe",
+            recipe_path.to_str().unwrap(),
+            "--artwork",
+            art_path.to_str().unwrap(),
+            "--kd",
+            "1.4",
+        ])
+        .unwrap();
+        let err = dispatch(c).unwrap_err().to_string();
+        assert!(err.contains("--kd is for --preset"), "unexpected err: {err}");
+
+        // 5. --kd <= 0 rejected
+        let c = Cli::try_parse_from([
+            "papel",
+            "render",
+            "--preset",
+            preset_path.to_str().unwrap(),
+            "--artwork",
+            art_path.to_str().unwrap(),
+            "--kd",
+            "0",
+        ])
+        .unwrap();
+        let err = dispatch(c).unwrap_err().to_string();
+        assert!(err.contains("--kd"), "unexpected err: {err}");
+
+        // 6. --paper without --inks works on --preset
+        let out_paper = tmp.join("paper_only.jpg");
+        let out_paper_json = tmp.join("paper_only.json");
+        let c = Cli::try_parse_from([
+            "papel",
+            "render",
+            "--preset",
+            preset_path.to_str().unwrap(),
+            "--artwork",
+            art_path.to_str().unwrap(),
+            "--paper",
+            "#e8dcbd",
+            "--kd",
+            "1.25",
+            "--no-realism",
+            "-o",
+            out_paper.to_str().unwrap(),
+            "--json",
+            out_paper_json.to_str().unwrap(),
+        ])
+        .unwrap();
+        dispatch(c).unwrap();
+        assert!(out_paper.is_file());
+        let doc: Value =
+            serde_json::from_str(&std::fs::read_to_string(&out_paper_json).unwrap()).unwrap();
+        assert!(
+            doc.get("ink_coverage").is_none(),
+            "non-spot render should not include ink_coverage"
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

@@ -3,15 +3,11 @@
 //! - Multi-drum Risograph stencil & translucent soy-ink overprint (`riso`)
 //! - Multi-generation Xerox / photocopy zine (`xerox`)
 //! - Physical Letterpress / Woodblock deboss relief & ink squash (`letterpress`)
-//! - Opaque Silkscreen / Screenprint posterization & mesh edge (`screenprint`)
-//! - Aniline-purple spirit-duplicator Mimeograph / Ditto (`mimeograph`)
 //! - 1-bit dithered Direct-Thermal receipt printer (`thermal`)
 
 pub mod cmyk;
 pub mod letterpress;
-pub mod mimeograph;
 pub mod riso;
-pub mod screenprint;
 pub mod thermal;
 pub mod xerox;
 
@@ -175,8 +171,6 @@ pub fn render_process(paper_lin: RgbImg, ctx: &ProcessCtx<'_>, notes: &mut Vec<S
         Some("riso") => riso::render(paper_lin, ctx, notes),
         Some("xerox") => xerox::render(paper_lin, ctx, notes),
         Some("letterpress") => letterpress::render(paper_lin, ctx, notes),
-        Some("screenprint") => screenprint::render(paper_lin, ctx, notes),
-        Some("mimeograph") => mimeograph::render(paper_lin, ctx, notes),
         Some("thermal") => thermal::render(paper_lin, ctx, notes),
         Some("cmyk") => cmyk::render(paper_lin, ctx, notes),
         _ => paper_lin,

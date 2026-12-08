@@ -1037,25 +1037,12 @@ pub fn ink_line(
     };
 
     let mut dens = if p.film_density != 1.0 || p.solid_density != 1.0 {
-        let hw = max_filter_gray(dt_out.as_ref().unwrap(), 3);
         let base_d = if p.film_density != 1.0 {
             p.film_density
         } else {
             1.0
         };
-        let delta_d = p.solid_density - base_d;
-        GrayImg {
-            w,
-            h,
-            data: hw
-                .data
-                .par_iter()
-                .map(|&v| {
-                    let wide = ((v * inv_ppmm - 0.25) / 0.35).clamp(0.0, 1.0);
-                    base_d + delta_d * wide
-                })
-                .collect(),
-        }
+        solid_density_map(dt_out.as_ref().unwrap(), base_d, p.solid_density, inv_ppmm)
     } else {
         GrayImg::filled(w, h, 1.0)
     };
@@ -1063,104 +1050,30 @@ pub fn ink_line(
     {
         let mut rng = rng_for(seed, &format!("type{ink}:solids"));
         if p.solid_mottle > 0.0 || p.pinholes > 0.0 {
-            let dt = dt_out.as_ref().unwrap();
-            let inner: Vec<f32> = dt
-                .data
-                .par_iter()
-                .map(|&v| ((v * inv_ppmm - 0.15) / 0.3).clamp(0.0, 1.0))
-                .collect();
+            let inner = solid_interior_weight(dt_out.as_ref().unwrap(), inv_ppmm);
 
             if p.solid_mottle > 0.0 {
-                let sm1 = smooth_noise(h, w, (0.08 * ppmm).max(0.6), (1.0, 1.0), &mut rng);
-                let sm2 = smooth_noise(h, w, (1.0 * ppmm).max(1.0), (1.0, 1.0), &mut rng);
-                let sm = p.solid_mottle;
-                dens.data.par_iter_mut().enumerate().for_each(|(i, dv)| {
-                    *dv *= 1.0 + sm * inner[i] * (0.7 * sm1.data[i] + 0.7 * sm2.data[i]);
-                });
+                apply_solid_mottle(
+                    &mut dens,
+                    &inner,
+                    p.solid_mottle,
+                    &[
+                        ((0.08 * ppmm).max(0.6), 0.7),
+                        ((1.0 * ppmm).max(1.0), 0.7),
+                    ],
+                    &mut rng,
+                );
             }
 
             if p.pinholes > 0.0 {
-                let inner_sum: f64 = inner.par_iter().map(|&v| v as f64).sum();
-                let n_ = rand_poisson(
+                apply_pinholes(
+                    &mut out,
+                    &inner,
+                    p.pinholes,
+                    p.pinhole_clustering,
+                    ppmm,
                     &mut rng,
-                    (p.pinholes as f64) * inner_sum / (10.0 * ppmm as f64).powi(2),
                 );
-                if n_ > 0 {
-                    let thin = if p.pinhole_clustering > 0.0 {
-                        Some(smooth_noise(
-                            h,
-                            w,
-                            (2.5 * ppmm).max(2.0),
-                            (1.0, 1.0),
-                            &mut rng,
-                        ))
-                    } else {
-                        None
-                    };
-                    let thr = 2.2 * p.pinhole_clustering - 1.0;
-                    let sel: Vec<usize> = match &thin {
-                        Some(th) => (0..n)
-                            .filter(|&i| inner[i] > 0.5 && th.data[i] > thr)
-                            .collect(),
-                        None => (0..n).filter(|&i| inner[i] > 0.5).collect(),
-                    };
-                    if !sel.is_empty() {
-                        let k_cnt = n_.min(200_000);
-                        let mut map: HashMap<usize, f32> = HashMap::with_capacity(k_cnt.min(1024));
-                        for _ in 0..k_cnt {
-                            let idx = sel[rng.gen_range(0..sel.len())];
-                            map.insert(idx, rng.gen_range(0.5f32..1.0));
-                        }
-                        let mut impulses: Vec<(usize, f32)> = map.into_iter().collect();
-                        impulses.sort_unstable_by_key(|&(idx, _)| idx);
-
-                        let s = (0.025 * ppmm).max(0.5);
-                        let (kern, rad) = gaussian_kernel_1d(s);
-                        let splat_ops = (impulses.len() as u64)
-                            .saturating_mul(kern.len() as u64)
-                            .saturating_mul(kern.len() as u64);
-
-                        if splat_ops <= (n as u64).saturating_mul(4) {
-                            let mut grid = SparseGrid::new(w, h);
-                            grid.splat_impulses(&impulses, &kern, rad);
-                            let tx_cnt = grid.tx_cnt;
-                            for (tid, opt_tile) in grid.tiles.iter().enumerate() {
-                                let Some(tile) = opt_tile.as_ref() else {
-                                    continue;
-                                };
-                                let ty = tid / tx_cnt;
-                                let tx = tid % tx_cnt;
-                                let y0 = ty * SPLAT_TILE;
-                                let x0 = tx * SPLAT_TILE;
-                                let y1 = (y0 + SPLAT_TILE).min(h);
-                                let x1 = (x0 + SPLAT_TILE).min(w);
-                                for y in y0..y1 {
-                                    let tile_row = (y - y0) * SPLAT_TILE;
-                                    let dst_row = y * w;
-                                    for x in x0..x1 {
-                                        let pv = tile[tile_row + (x - x0)];
-                                        if pv != 0.0 {
-                                            out.data[dst_row + x] *=
-                                                1.0 - (pv * 6.0).clamp(0.0, 1.0);
-                                        }
-                                    }
-                                }
-                            }
-                        } else {
-                            let mut pin = GrayImg::zeros(w, h);
-                            for &(idx, val) in &impulses {
-                                pin.data[idx] = val;
-                            }
-                            let pin_blur = gaussian_filter_gray(&pin, s, s, BorderMode::Reflect);
-                            out.data
-                                .par_iter_mut()
-                                .zip(pin_blur.data.par_iter())
-                                .for_each(|(ov, &pv)| {
-                                    *ov *= 1.0 - (pv * 6.0).clamp(0.0, 1.0);
-                                });
-                        }
-                    }
-                }
             }
         }
     }
@@ -1320,6 +1233,157 @@ pub fn treat_tints(
         *v = v.clamp(0.0, 1.0);
     });
     out
+}
+
+
+// ============================================================================
+// Shared solid-ink film helpers (also used by the composable `ink_lay` transfer)
+// ============================================================================
+
+/// Per-pixel ink film density that ramps from `base_d` on fine strokes to
+/// `solid_d` inside solids wider than ~0.6 mm (`dt` = inside distance, px).
+pub(crate) fn solid_density_map(dt: &GrayImg, base_d: f32, solid_d: f32, inv_ppmm: f32) -> GrayImg {
+    let hw = max_filter_gray(dt, 3);
+    let delta_d = solid_d - base_d;
+    GrayImg {
+        w: dt.w,
+        h: dt.h,
+        data: hw
+            .data
+            .par_iter()
+            .map(|&v| {
+                let wide = ((v * inv_ppmm - 0.25) / 0.35).clamp(0.0, 1.0);
+                base_d + delta_d * wide
+            })
+            .collect(),
+    }
+}
+
+/// 0..1 weight of how far a pixel sits inside a solid (0 on edges and thin
+/// strokes, 1 from ~0.45 mm inside), from an inside-distance map in px.
+pub(crate) fn solid_interior_weight(dt: &GrayImg, inv_ppmm: f32) -> Vec<f32> {
+    dt.data
+        .par_iter()
+        .map(|&v| ((v * inv_ppmm - 0.15) / 0.3).clamp(0.0, 1.0))
+        .collect()
+}
+
+/// Multiply `dens` by `1 + amount * inner * sum(weight_i * noise_i)`, one
+/// smooth-noise layer per `(sigma_px, weight)` (noise drawn in order from `rng`).
+pub(crate) fn apply_solid_mottle(
+    dens: &mut GrayImg,
+    inner: &[f32],
+    amount: f32,
+    layers: &[(f32, f32)],
+    rng: &mut impl Rng,
+) {
+    let (w, h) = (dens.w, dens.h);
+    let noises: Vec<(GrayImg, f32)> = layers
+        .iter()
+        .map(|&(sig, wt)| (smooth_noise(h, w, sig, (1.0, 1.0), rng), wt))
+        .collect();
+    dens.data.par_iter_mut().enumerate().for_each(|(i, dv)| {
+        let mut acc = 0.0f32;
+        for (nz, wt) in &noises {
+            acc += wt * nz.data[i];
+        }
+        *dv *= 1.0 + amount * inner[i] * acc;
+    });
+}
+
+/// Punch Poisson-distributed pinholes (`pinholes` per cm² of solid interior)
+/// into the coverage map `out`, only where `inner > 0.5`.
+pub(crate) fn apply_pinholes(
+    out: &mut GrayImg,
+    inner: &[f32],
+    pinholes: f32,
+    pinhole_clustering: f32,
+    ppmm: f32,
+    rng: &mut impl Rng,
+) {
+    let (w, h) = (out.w, out.h);
+    let n = w * h;
+    let inner_sum: f64 = inner.par_iter().map(|&v| v as f64).sum();
+    let n_ = rand_poisson(
+        rng,
+        (pinholes as f64) * inner_sum / (10.0 * ppmm as f64).powi(2),
+    );
+    if n_ > 0 {
+        let thin = if pinhole_clustering > 0.0 {
+            Some(smooth_noise(
+                h,
+                w,
+                (2.5 * ppmm).max(2.0),
+                (1.0, 1.0),
+                rng,
+            ))
+        } else {
+            None
+        };
+        let thr = 2.2 * pinhole_clustering - 1.0;
+        let sel: Vec<usize> = match &thin {
+            Some(th) => (0..n)
+                .filter(|&i| inner[i] > 0.5 && th.data[i] > thr)
+                .collect(),
+            None => (0..n).filter(|&i| inner[i] > 0.5).collect(),
+        };
+        if !sel.is_empty() {
+            let k_cnt = n_.min(200_000);
+            let mut map: HashMap<usize, f32> = HashMap::with_capacity(k_cnt.min(1024));
+            for _ in 0..k_cnt {
+                let idx = sel[rng.gen_range(0..sel.len())];
+                map.insert(idx, rng.gen_range(0.5f32..1.0));
+            }
+            let mut impulses: Vec<(usize, f32)> = map.into_iter().collect();
+            impulses.sort_unstable_by_key(|&(idx, _)| idx);
+
+            let s = (0.025 * ppmm).max(0.5);
+            let (kern, rad) = gaussian_kernel_1d(s);
+            let splat_ops = (impulses.len() as u64)
+                .saturating_mul(kern.len() as u64)
+                .saturating_mul(kern.len() as u64);
+
+            if splat_ops <= (n as u64).saturating_mul(4) {
+                let mut grid = SparseGrid::new(w, h);
+                grid.splat_impulses(&impulses, &kern, rad);
+                let tx_cnt = grid.tx_cnt;
+                for (tid, opt_tile) in grid.tiles.iter().enumerate() {
+                    let Some(tile) = opt_tile.as_ref() else {
+                        continue;
+                    };
+                    let ty = tid / tx_cnt;
+                    let tx = tid % tx_cnt;
+                    let y0 = ty * SPLAT_TILE;
+                    let x0 = tx * SPLAT_TILE;
+                    let y1 = (y0 + SPLAT_TILE).min(h);
+                    let x1 = (x0 + SPLAT_TILE).min(w);
+                    for y in y0..y1 {
+                        let tile_row = (y - y0) * SPLAT_TILE;
+                        let dst_row = y * w;
+                        for x in x0..x1 {
+                            let pv = tile[tile_row + (x - x0)];
+                            if pv != 0.0 {
+                                out.data[dst_row + x] *=
+                                    1.0 - (pv * 6.0).clamp(0.0, 1.0);
+                            }
+                        }
+                    }
+                }
+            } else {
+                let mut pin = GrayImg::zeros(w, h);
+                for &(idx, val) in &impulses {
+                    pin.data[idx] = val;
+                }
+                let pin_blur = gaussian_filter_gray(&pin, s, s, BorderMode::Reflect);
+                out.data
+                    .par_iter_mut()
+                    .zip(pin_blur.data.par_iter())
+                    .for_each(|(ov, &pv)| {
+                        *ov *= 1.0 - (pv * 6.0).clamp(0.0, 1.0);
+                    });
+            }
+        }
+    }
 }
 
 #[cfg(test)]

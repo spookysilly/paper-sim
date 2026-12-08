@@ -56,19 +56,16 @@ const PROCESS_PRESETS: &[&str] = &[
     "riso-3c-zine",
     "xerox-zine-1982",
     "letterpress-broadside",
-    "screenprint-poster",
-    "mimeograph-ditto-1968",
     "thermal-receipt",
 ];
 
 const SPEC_ONE_THING_PRESETS: &[&str] = &[
     "letterpress-broadside",
     "xerox-zine-1982",
-    "mimeograph-ditto-1968",
     "riso-pink-blue",
 ];
 
-const SPEC_LOST_CAT_PRESETS: &[&str] = &["xerox-zine-1982", "mimeograph-ditto-1968"];
+const SPEC_LOST_CAT_PRESETS: &[&str] = &["xerox-zine-1982"];
 
 const HYBRID_RECIPES: &[(&str, &str)] = &[
     ("riso-then-xerox", "presets/recipes/riso-then-xerox.yaml"),
@@ -80,11 +77,6 @@ const HYBRID_RECIPES: &[(&str, &str)] = &[
         "mixed-screen-riso",
         "presets/recipes/mixed-screen-riso.yaml",
     ),
-    (
-        "silkscreen-thermal-kraft",
-        "presets/recipes/silkscreen-thermal-kraft.yaml",
-    ),
-    ("ditto-zine-xerox", "presets/recipes/ditto-zine-xerox.yaml"),
 ];
 
 const DEFAULT_STUDIO_BIN: &str = "studio/target/release/papel-studio";
@@ -99,7 +91,7 @@ const STUDIO_THEME: &str = "dark";
 // Palette matching the Swiss modernist calibration master
 const INK_BLACK: [u8; 3] = [14, 14, 16];
 const DEEP_NAVY: [u8; 3] = [20, 28, 48];
-const OPAQUE_CREAM: [u8; 3] = [246, 224, 152];
+const WARM_CREAM: [u8; 3] = [246, 224, 152];
 const VERMILION: [u8; 3] = [218, 48, 32];
 const CORAL_RED: [u8; 3] = [238, 56, 86];
 const CYAN_TEAL: [u8; 3] = [24, 174, 204];
@@ -1244,7 +1236,7 @@ fn generate_source_poster(repo_root: &Path, out_path: &Path, seed: u64) -> Resul
         &mut pixmap,
         &fonts.display_bold,
         fb,
-        "SPECTRUM & FORM   —   HALFTONE · OVERPRINT · RELIEF · OPAQUE INK",
+        "SPECTRUM & FORM   —   HALFTONE · OVERPRINT · RELIEF · DITHER",
         64.0,
         248.0,
         22.0,
@@ -1255,7 +1247,7 @@ fn generate_source_poster(repo_root: &Path, out_path: &Path, seed: u64) -> Resul
 
     // ------------------------------------------------------------------
     // 6. Upper-Left Panel (x=64..588, y=308..754):
-    //    Deep Navy solid with Opaque Cream sunburst + bold Opaque Cream lettering
+    //    Deep Navy solid with Warm Cream sunburst + bold Warm Cream reverse lettering
     // ------------------------------------------------------------------
     fill_rect(&mut pixmap, 64.0, 308.0, 588.0, 754.0, DEEP_NAVY);
 
@@ -1285,7 +1277,7 @@ fn generate_source_poster(repo_root: &Path, out_path: &Path, seed: u64) -> Resul
         }
     }
 
-    // Opaque Cream 16-ray modernist sunburst printed directly on Deep Navy
+    // Warm Cream 16-ray modernist sunburst printed on Deep Navy
     let (sun_cx, sun_cy) = (256.0_f32, 466.0_f32);
     let (r_outer, r_mid, r_inner) = (136.0_f32, 62.0_f32, 34.0_f32);
     let n_rays = 16usize;
@@ -1302,45 +1294,45 @@ fn generate_source_poster(repo_root: &Path, out_path: &Path, seed: u64) -> Resul
             sun_cy + r_outer * (a + da * 0.35).sin(),
         );
         let p3 = (sun_cx + r_mid * (a + da).cos(), sun_cy + r_mid * (a + da).sin());
-        fill_polygon(&mut pixmap, &[p0, p1, p2, p3], OPAQUE_CREAM);
+        fill_polygon(&mut pixmap, &[p0, p1, p2, p3], WARM_CREAM);
     }
-    fill_circle(&mut pixmap, sun_cx, sun_cy, r_mid, OPAQUE_CREAM);
+    fill_circle(&mut pixmap, sun_cx, sun_cy, r_mid, WARM_CREAM);
     fill_circle(&mut pixmap, sun_cx, sun_cy, r_inner, DEEP_NAVY);
     fill_circle(&mut pixmap, sun_cx, sun_cy, 14.0, VERMILION);
 
-    // Bold Opaque Cream typography directly over Deep Navy
+    // Bold Warm Cream reverse typography over Deep Navy
     draw_text(
         &mut pixmap,
         &fonts.display_bold,
         fb,
-        "OPAQUE",
+        "KNOCKOUT",
         92.0,
         604.0,
         54.0,
         -0.5,
-        OPAQUE_CREAM,
+        WARM_CREAM,
     );
     draw_text(
         &mut pixmap,
         &fonts.display_bold,
         fb,
-        "OVER DARK",
+        "ON DEEP NAVY",
         92.0,
         662.0,
         54.0,
         -0.5,
-        OPAQUE_CREAM,
+        WARM_CREAM,
     );
     draw_text_fitted(
         &mut pixmap,
         &fonts.mono_bold,
         fb,
-        "SCREEN PASS 03 · 95% OPAQUE CREAM ON DEEP NAVY",
+        "REVERSE TYPE · WARM CREAM ON DEEP NAVY",
         94.0,
         728.0,
         14.0,
         476.0,
-        OPAQUE_CREAM,
+        WARM_CREAM,
     );
 
     // Below Navy block (x=64..588, y=774..920): Registration & Fine Linework Panel
@@ -1553,7 +1545,7 @@ fn generate_source_poster(repo_root: &Path, out_path: &Path, seed: u64) -> Resul
         2.0,
     );
 
-    // 10 flat stepped tint swatches (Ben-Day / Riso / Screenprint quantization check)
+    // 10 flat stepped tint swatches (Ben-Day / Riso quantization check)
     let swatches: [([u8; 3], &str); 10] = [
         ([10, 145, 198], "C100"),
         ([130, 200, 226], "C50"),
@@ -1626,13 +1618,11 @@ fn generate_source_poster(repo_root: &Path, out_path: &Path, seed: u64) -> Resul
         "01  CMYK BEN-DAY ROSETTE",
         "02  VINTAGE OFFSET LITHO",
         "03  RISOGRAPH SOY DRUMS",
-        "04  XEROX GEN-3 PHOTOCOPY",
     ];
     let col2_lines = [
+        "04  XEROX GEN-3 PHOTOCOPY",
         "05  LETTERPRESS DEBOSS",
-        "06  OPAQUE SILKSCREEN",
-        "07  DITTO SPIRIT VIOLET",
-        "08  THERMAL ATKINSON POS",
+        "06  THERMAL ATKINSON POS",
     ];
     for (idx, line) in col1_lines.iter().enumerate() {
         draw_text_fitted(

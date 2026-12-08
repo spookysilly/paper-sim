@@ -625,111 +625,6 @@ impl LetterpressParams {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
-pub struct ScreenLayer {
-    pub name: String,
-    pub color: [f32; 3],
-    pub opacity: f32,
-    pub misregistration_um: [f32; 2],
-}
-
-impl Default for ScreenLayer {
-    fn default() -> Self {
-        Self {
-            name: "layer".to_string(),
-            color: [0.09, 0.12, 0.20],
-            opacity: 0.94,
-            misregistration_um: [0.0, 0.0],
-        }
-    }
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(default)]
-pub struct ScreenprintParams {
-    pub enabled: bool,
-    pub layers: Vec<ScreenLayer>,
-    pub mesh_lpi: f32,
-    pub mesh_roughness: f32,
-    pub squeegee_streak: f32,
-    pub squeegee_angle_deg: f32,
-    pub paper_threshold: f32,
-    pub ink_thickness: f32,
-}
-
-impl Default for ScreenprintParams {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            layers: vec![
-                ScreenLayer {
-                    name: "navy".to_string(),
-                    color: [0.09, 0.12, 0.20],
-                    opacity: 0.96,
-                    misregistration_um: [0.0, 0.0],
-                },
-                ScreenLayer {
-                    name: "vermilion".to_string(),
-                    color: [0.84, 0.22, 0.14],
-                    opacity: 0.94,
-                    misregistration_um: [180.0, -140.0],
-                },
-                ScreenLayer {
-                    name: "cream".to_string(),
-                    color: [0.95, 0.87, 0.58],
-                    opacity: 0.95,
-                    misregistration_um: [-140.0, 160.0],
-                },
-            ],
-            mesh_lpi: 55.0,
-            mesh_roughness: 0.40,
-            squeegee_streak: 0.18,
-            squeegee_angle_deg: 90.0,
-            paper_threshold: 0.86,
-            ink_thickness: 0.25,
-        }
-    }
-}
-
-impl ScreenprintParams {
-    pub fn is_disabled(&self) -> bool {
-        !self.enabled
-    }
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(default)]
-pub struct MimeographParams {
-    pub enabled: bool,
-    pub dye_color: [f32; 3],
-    pub bleed_um: f32,
-    pub spirit_fade: f32,
-    pub edge_washout: f32,
-    pub density: f32,
-    pub fiber_wick: f32,
-}
-
-impl Default for MimeographParams {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            dye_color: [0.40, 0.16, 0.66],
-            bleed_um: 125.0,
-            spirit_fade: 0.32,
-            edge_washout: 0.28,
-            density: 0.95,
-            fiber_wick: 0.35,
-        }
-    }
-}
-
-impl MimeographParams {
-    pub fn is_disabled(&self) -> bool {
-        !self.enabled
-    }
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(default)]
 pub struct ThermalParams {
     pub enabled: bool,
     pub dither: String,
@@ -780,10 +675,6 @@ pub struct PressParams {
     pub xerox: XeroxParams,
     #[serde(default, skip_serializing_if = "LetterpressParams::is_disabled")]
     pub letterpress: LetterpressParams,
-    #[serde(default, skip_serializing_if = "ScreenprintParams::is_disabled")]
-    pub screenprint: ScreenprintParams,
-    #[serde(default, skip_serializing_if = "MimeographParams::is_disabled")]
-    pub mimeograph: MimeographParams,
     #[serde(default, skip_serializing_if = "ThermalParams::is_disabled")]
     pub thermal: ThermalParams,
     pub name: String,
@@ -806,8 +697,6 @@ impl Default for PressParams {
             riso: RisoParams::default(),
             xerox: XeroxParams::default(),
             letterpress: LetterpressParams::default(),
-            screenprint: ScreenprintParams::default(),
-            mimeograph: MimeographParams::default(),
             thermal: ThermalParams::default(),
             name: String::new(),
             aliases: Vec::new(),
@@ -828,10 +717,6 @@ impl PressParams {
             Some("xerox")
         } else if self.letterpress.enabled {
             Some("letterpress")
-        } else if self.screenprint.enabled {
-            Some("screenprint")
-        } else if self.mimeograph.enabled {
-            Some("mimeograph")
         } else if self.thermal.enabled {
             Some("thermal")
         } else if self.cmyk.enabled {
@@ -846,8 +731,6 @@ impl PressParams {
         self.riso.enabled = false;
         self.xerox.enabled = false;
         self.letterpress.enabled = false;
-        self.screenprint.enabled = false;
-        self.mimeograph.enabled = false;
         self.thermal.enabled = false;
     }
 
@@ -1926,114 +1809,6 @@ pub fn apply_set(prm: &mut PressParams, key: &str, raw: &str) -> Result<()> {
             prm.letterpress.enabled = true;
         }
 
-        // ---- screenprint ----
-        ["screenprint", "enabled"] => {
-            let en = parse_bool(&path, raw)?;
-            if en {
-                prm.disable_all_custom_processes();
-            }
-            prm.screenprint.enabled = en;
-        }
-        ["screenprint", "mesh_lpi"] => {
-            prm.screenprint.mesh_lpi = parse_f32(&path, raw)?;
-            prm.disable_all_custom_processes();
-            prm.screenprint.enabled = true;
-        }
-        ["screenprint", "mesh_roughness"] => {
-            prm.screenprint.mesh_roughness = parse_f32(&path, raw)?;
-            prm.disable_all_custom_processes();
-            prm.screenprint.enabled = true;
-        }
-        ["screenprint", "squeegee_streak"] => {
-            prm.screenprint.squeegee_streak = parse_f32(&path, raw)?;
-            prm.disable_all_custom_processes();
-            prm.screenprint.enabled = true;
-        }
-        ["screenprint", "squeegee_angle_deg"] => {
-            prm.screenprint.squeegee_angle_deg = parse_f32(&path, raw)?;
-            prm.disable_all_custom_processes();
-            prm.screenprint.enabled = true;
-        }
-        ["screenprint", "paper_threshold"] => {
-            prm.screenprint.paper_threshold = parse_f32(&path, raw)?;
-            prm.disable_all_custom_processes();
-            prm.screenprint.enabled = true;
-        }
-        ["screenprint", "ink_thickness"] => {
-            prm.screenprint.ink_thickness = parse_f32(&path, raw)?;
-            prm.disable_all_custom_processes();
-            prm.screenprint.enabled = true;
-        }
-        ["screenprint", "layers"] => {
-            prm.screenprint.layers = serde_yaml::from_str(raw)
-                .map_err(|_| anyhow!("{path}: expected list of ScreenLayer objects, got {raw:?}"))?;
-            prm.disable_all_custom_processes();
-            prm.screenprint.enabled = true;
-        }
-        ["screenprint", "layers", idx_str, field] => {
-            let idx = parse_index(&path, idx_str, prm.screenprint.layers.len(), "layer")?;
-            match *field {
-                "name" => {
-                    prm.screenprint.layers[idx].name =
-                        raw.trim().trim_matches(|c| c == '"' || c == '\'').to_string();
-                }
-                "color" => prm.screenprint.layers[idx].color = parse_color(&path, raw)?,
-                "opacity" => prm.screenprint.layers[idx].opacity = parse_f32(&path, raw)?,
-                "misregistration_um" => {
-                    prm.screenprint.layers[idx].misregistration_um = parse_vec2(&path, raw)?;
-                }
-                _ => bail!("unknown parameter {key:?} (resolved: {path:?})"),
-            }
-            prm.disable_all_custom_processes();
-            prm.screenprint.enabled = true;
-        }
-        ["screenprint", "layers", idx_str, "misregistration_um", comp] => {
-            let idx = parse_index(&path, idx_str, prm.screenprint.layers.len(), "layer")?;
-            let cidx = parse_vec2_comp(&path, comp)?;
-            prm.screenprint.layers[idx].misregistration_um[cidx] = parse_f32(&path, raw)?;
-            prm.disable_all_custom_processes();
-            prm.screenprint.enabled = true;
-        }
-
-        // ---- mimeograph ----
-        ["mimeograph", "enabled"] => {
-            let en = parse_bool(&path, raw)?;
-            if en {
-                prm.disable_all_custom_processes();
-            }
-            prm.mimeograph.enabled = en;
-        }
-        ["mimeograph", "dye_color"] => {
-            prm.mimeograph.dye_color = parse_color(&path, raw)?;
-            prm.disable_all_custom_processes();
-            prm.mimeograph.enabled = true;
-        }
-        ["mimeograph", "bleed_um"] => {
-            prm.mimeograph.bleed_um = parse_f32(&path, raw)?;
-            prm.disable_all_custom_processes();
-            prm.mimeograph.enabled = true;
-        }
-        ["mimeograph", "spirit_fade"] => {
-            prm.mimeograph.spirit_fade = parse_f32(&path, raw)?;
-            prm.disable_all_custom_processes();
-            prm.mimeograph.enabled = true;
-        }
-        ["mimeograph", "edge_washout"] => {
-            prm.mimeograph.edge_washout = parse_f32(&path, raw)?;
-            prm.disable_all_custom_processes();
-            prm.mimeograph.enabled = true;
-        }
-        ["mimeograph", "density"] => {
-            prm.mimeograph.density = parse_f32(&path, raw)?;
-            prm.disable_all_custom_processes();
-            prm.mimeograph.enabled = true;
-        }
-        ["mimeograph", "fiber_wick"] => {
-            prm.mimeograph.fiber_wick = parse_f32(&path, raw)?;
-            prm.disable_all_custom_processes();
-            prm.mimeograph.enabled = true;
-        }
-
         // ---- thermal ----
         ["thermal", "enabled"] => {
             let en = parse_bool(&path, raw)?;
@@ -2140,7 +1915,7 @@ pub fn parse_sweep_axis(spec: &str) -> Result<(String, Vec<String>)> {
 }
 
 /// Parse a sweep axis and validate every candidate value against `base` (preserving preset-specific
-/// multi-drum Riso and multi-layer Screenprint counts).
+/// multi-drum Riso counts).
 pub fn parse_sweep_axis_with_params(
     spec: &str,
     base: &PressParams,
@@ -2645,8 +2420,6 @@ mod tests {
             "riso",
             "xerox",
             "letterpress",
-            "screenprint",
-            "mimeograph",
             "thermal",
         ] {
             assert!(
@@ -2751,42 +2524,6 @@ mod tests {
         apply_set(&mut prm, "letterpress.accent_color", "#cc2211").unwrap();
         assert!(prm.letterpress.accent_color.is_some());
 
-        // Screenprint
-        let mut prm = PressParams::default();
-        apply_set(&mut prm, "screenprint.mesh_lpi", "45").unwrap();
-        assert!(prm.screenprint.enabled);
-        assert!((prm.screenprint.mesh_lpi - 45.0).abs() < 1e-6);
-        apply_set(&mut prm, "screenprint.mesh_roughness", "0.5").unwrap();
-        apply_set(&mut prm, "screenprint.squeegee_streak", "0.25").unwrap();
-        apply_set(&mut prm, "screenprint.squeegee_angle_deg", "45").unwrap();
-        apply_set(&mut prm, "screenprint.paper_threshold", "0.9").unwrap();
-        apply_set(&mut prm, "screenprint.ink_thickness", "0.35").unwrap();
-        apply_set(&mut prm, "screenprint.layers.1.color", "#ee3322").unwrap();
-        apply_set(&mut prm, "screenprint.layers.1.opacity", "0.85").unwrap();
-        apply_set(
-            &mut prm,
-            "screenprint.layers.1.misregistration_um",
-            "[210, -130]",
-        )
-        .unwrap();
-        assert!((prm.screenprint.layers[1].opacity - 0.85).abs() < 1e-6);
-        assert_eq!(
-            prm.screenprint.layers[1].misregistration_um,
-            [210.0, -130.0]
-        );
-        assert!(apply_set(&mut prm, "screenprint.layers.5.opacity", "0.5").is_err());
-
-        // Mimeograph
-        let mut prm = PressParams::default();
-        apply_set(&mut prm, "mimeograph.spirit_fade", "0.4").unwrap();
-        assert!(prm.mimeograph.enabled);
-        assert!((prm.mimeograph.spirit_fade - 0.4).abs() < 1e-6);
-        apply_set(&mut prm, "mimeograph.dye_color", "#6628aa").unwrap();
-        apply_set(&mut prm, "mimeograph.bleed_um", "140").unwrap();
-        apply_set(&mut prm, "mimeograph.edge_washout", "0.35").unwrap();
-        apply_set(&mut prm, "mimeograph.density", "0.9").unwrap();
-        apply_set(&mut prm, "mimeograph.fiber_wick", "0.4").unwrap();
-
         // Thermal
         let mut prm = PressParams::default();
         apply_set(&mut prm, "thermal.dither", "atkinson").unwrap();
@@ -2830,13 +2567,13 @@ mod tests {
         assert_eq!(sw.active_process_name(), Some("thermal"));
         assert!(sw.thermal.enabled);
 
-        // Switching to screenprint disables thermal
-        apply_set(&mut sw, "screenprint.mesh_lpi", "50").unwrap();
-        assert_eq!(sw.active_process_name(), Some("screenprint"));
-        assert!(sw.screenprint.enabled && !sw.thermal.enabled);
+        // Switching to letterpress disables thermal
+        apply_set(&mut sw, "letterpress.deboss", "0.7").unwrap();
+        assert_eq!(sw.active_process_name(), Some("letterpress"));
+        assert!(sw.letterpress.enabled && !sw.thermal.enabled);
 
         // Disabling the active process leaves no custom process active
-        apply_set(&mut sw, "screenprint.enabled", "false").unwrap();
+        apply_set(&mut sw, "letterpress.enabled", "false").unwrap();
         assert_eq!(sw.active_process_name(), None);
         assert!(!sw.has_custom_process());
     }

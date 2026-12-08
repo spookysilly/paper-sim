@@ -10,6 +10,7 @@ pub mod processes;
 pub mod pipeline;
 pub mod scan;
 pub mod simulate;
+pub mod spot;
 pub mod typeset;
 pub mod profile;
 pub mod calibrate;

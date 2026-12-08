@@ -73,14 +73,6 @@ fn default_ucr() -> f32 {
     0.55
 }
 
-fn default_posterize_opacity() -> f32 {
-    0.96
-}
-
-fn default_paper_threshold() -> f32 {
-    0.90
-}
-
 fn default_lum_name() -> String {
     "ink".to_string()
 }
@@ -161,16 +153,8 @@ fn default_overprint_multiply() -> f32 {
     0.95
 }
 
-fn default_ink_thickness() -> f32 {
-    0.35
-}
-
 fn default_light_angle() -> f32 {
     135.0
-}
-
-fn default_paper_tooth() -> f32 {
-    0.08
 }
 
 fn default_deboss_depth() -> f32 {
@@ -183,6 +167,22 @@ fn default_deboss_width_um() -> f32 {
 
 fn default_plate_pressure_var() -> f32 {
     0.18
+}
+
+fn default_pressure_mm() -> f32 {
+    35.0
+}
+
+fn is_default_pressure_mm(v: &f32) -> bool {
+    *v == default_pressure_mm()
+}
+
+fn default_mottle_mm() -> f32 {
+    10.0
+}
+
+fn is_default_mottle_mm(v: &f32) -> bool {
+    *v == default_mottle_mm()
 }
 
 // ============================================================================
@@ -377,6 +377,9 @@ pub struct SubstrateStep {
     pub grain: f32,
     pub fibres: f32,
     pub mottle: f32,
+    /// Paper mottle blotch size in mm (10 = historical default).
+    #[serde(default = "default_mottle_mm", skip_serializing_if = "is_default_mottle_mm")]
+    pub mottle_mm: f32,
     pub creases: i32,
     pub fold: f32,
     pub specks: f32,
@@ -396,6 +399,7 @@ impl Default for SubstrateStep {
             grain: default_grain(),
             fibres: default_fibres(),
             mottle: default_mottle(),
+            mottle_mm: default_mottle_mm(),
             creases: 0,
             fold: 0.0,
             specks: default_specks(),
@@ -420,16 +424,6 @@ pub struct SpotDrumSpec {
     pub color: [f32; 3],
     #[serde(default = "default_one")]
     pub density: f32,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PosterizeLayerSpec {
-    pub name: String,
-    #[serde(deserialize_with = "de_color")]
-    pub color: [f32; 3],
-    #[serde(default = "default_posterize_opacity")]
-    pub opacity: f32,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -458,14 +452,6 @@ pub enum SeparateStep {
     SpotDrums {
         #[serde(default)]
         drums: Vec<SpotDrumSpec>,
-    },
-    Posterize {
-        #[serde(default)]
-        layers: Vec<PosterizeLayerSpec>,
-        #[serde(default = "default_paper_threshold")]
-        paper_threshold: f32,
-        #[serde(default = "default_true")]
-        underbase_trap: bool,
     },
     Luminance {
         #[serde(default = "default_lum_name")]
@@ -651,26 +637,6 @@ impl Default for SquashHaloSpec {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-pub struct MeshToothSpec {
-    pub lpi: f32,
-    pub roughness: f32,
-    pub squeegee_streaks: f32,
-    pub squeegee_angle_deg: f32,
-}
-
-impl Default for MeshToothSpec {
-    fn default() -> Self {
-        Self {
-            lpi: 55.0,
-            roughness: 0.40,
-            squeegee_streaks: 0.18,
-            squeegee_angle_deg: 90.0,
-        }
-    }
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
 pub struct WoodgrainSpec {
     pub strength: f32,
     pub min_area_px: f32,
@@ -687,6 +653,61 @@ impl Default for WoodgrainSpec {
     }
 }
 
+/// Uneven ink lay inside solids: cloudy film mottle, thin film, pinholes and
+/// roller starvation. Acts on plate density/coverage weighted by distance
+/// inside solids, so thin lines and small type are left intact. Intended to
+/// run on continuous plates (before `screen`); after a screen it reads solids
+/// from a lightly blurred coverage. All-zero / default = exact no-op.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct InkLaySpec {
+    pub solid_mottle: f32,
+    pub mottle_mm: f32,
+    pub solid_density: f32,
+    pub pinholes: f32,
+    pub pinhole_clustering: f32,
+    pub starvation: f32,
+    #[serde(deserialize_with = "de_starvation_dir")]
+    pub starvation_dir: String,
+}
+
+fn de_starvation_dir<'de, D>(deserializer: D) -> std::result::Result<String, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let s = String::deserialize(deserializer)?;
+    match s.as_str() {
+        "x" | "y" => Ok(s),
+        other => Err(de::Error::custom(format!(
+            "starvation_dir must be \"x\" or \"y\", got {other:?}"
+        ))),
+    }
+}
+
+impl Default for InkLaySpec {
+    fn default() -> Self {
+        Self {
+            solid_mottle: 0.0,
+            mottle_mm: 5.0,
+            solid_density: 1.0,
+            pinholes: 0.0,
+            pinhole_clustering: 0.0,
+            starvation: 0.0,
+            starvation_dir: "y".to_string(),
+        }
+    }
+}
+
+impl InkLaySpec {
+    /// True when every effect is disabled (the step is an exact no-op).
+    pub fn is_noop(&self) -> bool {
+        self.solid_mottle <= 0.0
+            && self.solid_density == 1.0
+            && self.pinholes <= 0.0
+            && self.starvation <= 0.0
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct TransferStep {
@@ -699,9 +720,9 @@ pub struct TransferStep {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub squash_halo: Option<SquashHaloSpec>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub mesh_tooth: Option<MeshToothSpec>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub woodgrain: Option<WoodgrainSpec>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ink_lay: Option<InkLaySpec>,
 }
 
 // ============================================================================
@@ -756,14 +777,6 @@ pub enum DepositMode {
         #[serde(default)]
         trapping: f32,
     },
-    Opaque {
-        #[serde(default = "default_ink_thickness")]
-        ink_thickness: f32,
-        #[serde(default = "default_light_angle")]
-        light_angle_deg: f32,
-        #[serde(default = "default_paper_tooth")]
-        paper_tooth: f32,
-    },
     DebossRelief {
         #[serde(default = "default_deboss_depth")]
         depth: f32,
@@ -773,6 +786,9 @@ pub enum DepositMode {
         light_angle_deg: f32,
         #[serde(default = "default_plate_pressure_var")]
         plate_pressure_var: f32,
+        /// Wavelength of the platen pressure variation in mm (35 = historical default).
+        #[serde(default = "default_pressure_mm", skip_serializing_if = "is_default_pressure_mm")]
+        pressure_mm: f32,
     },
 }
 
@@ -792,22 +808,6 @@ impl Default for RollerMarksFx {
         Self {
             strength: 0.25,
             smudge: 0.15,
-        }
-    }
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct SpiritFadeFx {
-    pub fade: f32,
-    pub edge_washout: f32,
-}
-
-impl Default for SpiritFadeFx {
-    fn default() -> Self {
-        Self {
-            fade: 0.32,
-            edge_washout: 0.28,
         }
     }
 }
@@ -896,22 +896,6 @@ impl Default for DebossSheetFx {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-pub struct DyeBleedFx {
-    pub bleed_um: f32,
-    pub fiber_wick: f32,
-}
-
-impl Default for DyeBleedFx {
-    fn default() -> Self {
-        Self {
-            bleed_um: 110.0,
-            fiber_wick: 0.35,
-        }
-    }
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
 pub struct ScanFx {
     pub blur_um: f32,
     pub noise: f32,
@@ -948,15 +932,11 @@ pub struct SheetFxStep {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub roller_marks: Option<RollerMarksFx>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub spirit_fade: Option<SpiritFadeFx>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub thermal_head: Option<ThermalHeadFx>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub xerox_copy: Option<XeroxCopyFx>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub deboss_sheet: Option<DebossSheetFx>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub dye_bleed: Option<DyeBleedFx>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scan: Option<ScanFx>,
 }
@@ -983,13 +963,11 @@ const CANONICAL_KEYS: [&str; 7] = [
     "flatten",
 ];
 
-const SHEET_FX_SHORTHANDS: [&str; 7] = [
+const SHEET_FX_SHORTHANDS: [&str; 5] = [
     "roller_marks",
-    "spirit_fade",
     "thermal_head",
     "xerox_copy",
     "deboss_sheet",
-    "dye_bleed",
     "scan",
 ];
 
@@ -997,8 +975,8 @@ const TRANSFER_SHORTHANDS: [&str; 5] = [
     "misregister",
     "ink_bleed",
     "squash_halo",
-    "mesh_tooth",
     "woodgrain",
+    "ink_lay",
 ];
 
 fn normalize_null_object(v: serde_json::Value) -> serde_json::Value {

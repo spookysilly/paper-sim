@@ -1,11 +1,12 @@
 ---
 name: papel
 description: >-
-  Compose physical print simulations (paper stock, custom ink separations,
-  halftones, dithering, Risograph drums, opaque silkscreen, letterpress deboss,
-  photocopy generations, scanner optics) with the `papel` CLI. Use whenever
-  designing or rendering printed posters, ads, zines, sleeves, or physical
-  print treatments.
+  Render physical print simulations with the `papel` CLI—defaulting to the
+  fitted 1960s spot-plate press (`--inks`, `--paper`, `--kd`) for vintage
+  ink-on-paper, plus specialty process presets and composable primitives (paper
+  stock, halftones, dithering, Risograph drums, letterpress deboss, photocopy
+  generations, scanner optics). Use whenever designing or rendering printed
+  posters, ads, bills, labels, zines, sleeves, or physical print treatments.
 ---
 
 # papel
@@ -19,47 +20,55 @@ papel fonts check || papel fonts fetch
 
 ## Non-Negotiable Craft Rules
 
-1. **References on disk first.** Before designing a poster, ad, or campaign, collect real period/print references into `refs/` with a short `refs/notes.md` noting layout, typography, paper stock, ink count, and screening. Never draw complex objects, illustrations, or maps from memory—cite specific files from `refs/` for every piece.
-2. **Compose from primitives, don't reach for canned filters.** Treat `papel` like a real print shop, not a preset dropdown. Decide the physical process that fits *this* piece—paper stock, exact ink pigments, per-plate screening, transfer imperfections, deposit mode, and secondary passes—and compose a custom pipeline YAML via `papel primitives --json` → `papel render --recipe -`.
-3. **Design print-native; never fake paper in CSS.** Create clean, high-contrast artwork (1–4 flat ink plates, crisp type, or halftoned photography) and run **every** piece through `papel render`. Never ship raw HTML/CSS screenshots with synthetic CSS noise or paper tints.
-4. **Visual QA before handoff.** Inspect both thumbnails (does the silhouette read at small size?) and 1:1 crops (dots, edges, registration, deboss) before showing results. Verify real-world geometry (maps, racetracks, products) against real data. Cut weak pieces instead of padding a gallery.
+1. **Real period references on disk (`refs/`) first.** Model composition, proportions, lettering, and palette on a specific real piece; note layout, stock, ink count, and screening in `refs/notes.md`. Never invent complex objects, maps, or illustrations from memory.
+2. **Flat 1–4 exact spot inks on `#fff` bare paper.** Design crisp, high-contrast flat RGB plates with no CSS gradients, drop shadows, CSS noise, or fake paper tints. Let `papel` supply paper stock, ink texture, bleed, and scan optics.
+3. **Use the 4-knob Fitted Spot-Plate Press by default.** Never hand-write 60-line primitive recipes to replicate normal vintage ink-on-paper. Check the `ink_coverage` JSON field (and stderr warnings) so no plate silently drops.
+4. **Visual QA at both thumbnail (~300px) and 1:1 crop before handoff.** Verify silhouette and hierarchy at small size, and inspect ink grain, pinholes, registration, and edge softness at 1:1.
 
-## Primitives-First Loop (Discover → Compose → Render → Inspect)
+## Default Fast Path: Fitted 1960s Spot-Plate Press
 
-Query the live primitive catalog instead of guessing parameter names:
-
-```sh
-papel primitives --json          # all composable stages, params, types & ranges
-papel <subcommand> --help        # exact flags
-```
-
-Compose a physical pipeline across these stages:
-
-`substrate` → `separate` (`cmyk` | `spot_drums` | `posterize` | `luminance`) → `screen` (`am_halftone` | `stochastic_grain` | `dither` | `threshold_crush` | `flat`) → `transfer` (`misregister` | `ink_bleed` | `squash_halo` | `mesh_tooth` | `woodgrain`) → `deposit` (`translucent` | `opaque` | `deboss_relief`) → `sheet_fx` (`roller_marks` | `spirit_fade` | `thermal_head` | `xerox_copy` | `deboss_sheet` | `dye_bleed` | `scan`) → optional `flatten` (re-print the already-printed sheet in another pass).
-
-Pipe your custom recipe directly via stdin (`--recipe -`). Omit `-o` so `papel` allocates a collision-free bundle in the managed runs store (`~/.local/share/papel/runs`, override with `--runs-dir` or `$PAPEL_RUNS_DIR`):
+For vintage posters, ads, bills, labels, and Swiss/Constructivist/mid-century graphics, render directly through the 4-knob fitted press:
 
 ```sh
-cat <<'EOF' | papel render --recipe - --artwork art.png --session s1 --tag v1
-name: custom-2c-press
-dpi: 300
-seed: 7
-steps:
-  - substrate: { color: [0.95, 0.92, 0.85], fibres: 0.35, grain: 0.03 }
-  - separate:
-      mode: spot_drums
-      drums:
-        - { name: ink_a, color: [0.85, 0.16, 0.14], density: 1.05 }
-        - { name: ink_b, color: [0.08, 0.22, 0.42], density: 1.05 }
-  - screen: { plates: [ink_a], method: am_halftone, lpi: 55, dot_shape: round, angle: 15 }
-  - screen: { plates: [ink_b], method: stochastic_grain, grain: 0.30, lpi: 75 }
-  - transfer: { misregister: { offsets_um: { ink_a: [110, -70], ink_b: [-80, 60] } } }
-  - deposit: { mode: translucent, overprint_multiply: 0.95 }
-  - sheet_fx: { scan: { blur_um: 10, noise: 0.004 } }
-EOF
+papel render --preset literary-weekly-1960-bw \
+  --artwork poster.png \
+  --inks '{"K":"#000000","R":"#c83228"}' \
+  --paper '#e8dcbd' --kd 1.6 --seed 7
 ```
 
-Read back exact output paths and metadata from the managed runs store (never overwrite `out.jpg`):
+- **`--inks`** accepts JSON hex maps, shorthand (`--inks K=#000000,R=#c83228`), or JSON RGB arrays (`'{"K":[0,0,0],"R":[200,50,40]}'`). Supports **1–5 inks** (`K` + up to 4 spot inks), unmixes via exact pseudoinverse, routes `K` through fitted solid/type ink physics and spot inks to press plates, and warns to stderr if any ink has `< 0.05%` coverage.
+- **`--paper`** overrides the stock tint (`#hex`) while keeping calibrated paper fibres, grain, show-through, and scan optics.
+- **`--kd`** (black density multiplier) matches K laydown to the artwork's black mass:
+  - `1.0` — fine type & rules
+  - `1.2–1.6` — mixed type & solids
+  - `1.6–1.8` — heavy display
+  - `2.0–2.4` — huge black masses
+- **`--seed N`** locks fibres, grain, pinholes, and registration for byte-identical reruns.
+
+### Fitted Publication Presets
+
+| Preset | Stock & Ink Character |
+|---|---|
+| `literary-weekly-1960-bw` | **Default** — smooth uncoated 1960s magazine stock, crisp type + fine solid mottle & pinholes |
+| `science-mechanics-1960-backpage` | Heavier pulp magazine stock, coarser ink |
+| `mail-order-catalog-1963` | Thin catalog stock, high show-through |
+| `newspaper-1961` | Rough newsprint, heavier bleed & grain |
+
+## Specialty Process Presets & Optional Primitive Remix
+
+Only reach for specialty process presets (`riso-pink-blue`, `riso-3c-zine`, `cmyk-offset-vintage`, `cmyk-comic-1964`, `letterpress-broadside`, `xerox-zine-1982`, `thermal-receipt`) or `papel presets export-recipe <preset>` → `--recipe -` when the piece specifically calls for Risograph grain, Ben-Day halftones, photocopy crush, letterpress deboss, thermal dither, or multi-pass `flatten` stacks.
+
+Never ship an uncustomized specialty preset whose baked-in ink colors fight the artwork, and never hand-write 60-line primitive recipes for normal vintage ink-on-paper.
+
+```sh
+papel presets list --json
+papel presets export-recipe <name> > base.yaml
+papel primitives --json
+```
+
+## Managed Runs Store
+
+Omit `-o` so `papel` allocates a collision-free bundle in `~/.local/share/papel/runs` (override with `--runs-dir` or `$PAPEL_RUNS_DIR`), and read back exact paths instead of overwriting `out.jpg`:
 
 ```sh
 papel runs latest --session s1 --json
@@ -68,20 +77,10 @@ papel runs show <run-id-prefix> --json
 papel runs clean --keep 30
 ```
 
-Pass `--json -` on `render` or `sweep` to stream result JSON to stdout. Same inputs + `--seed N` are byte-identical.
-
-## Using Presets as Reference Baselines
-
-Presets are starting examples to inspect and remix—not a fixed menu:
-
-```sh
-papel presets list --json
-papel presets export-recipe <name>          # inspect how a classic look is built, then modify
-papel render --preset <name> --artwork art.png --append '{"xerox_copy":{"generations":2}}'
-```
+Pass `--json -` on `render` or `sweep` to stream result JSON (including `ink_coverage` when `--inks` is used) to stdout. Same inputs + `--seed N` are byte-identical.
 
 ## On-Demand References
 
-- Custom multi-stage recipes, `flatten` chains, and `--set` aliases → [references/recipes.md](references/recipes.md)
+- Specialty multi-stage recipes, per-plate `screen`/`transfer` filters, `flatten` chains, and `--set` aliases → [references/recipes.md](references/recipes.md)
 - YAML ad specs (`--spec`), calibrated 1960s publications, `papel sweep`, and `papel score` → [references/specs.md](references/specs.md)
 - Interactive gallery & live slider UI → `cargo +1.99.1 run --release --manifest-path studio/Cargo.toml` (`--screenshot out.png` for headless capture)

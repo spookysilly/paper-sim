@@ -275,7 +275,10 @@ pub(crate) fn sample_cmyk_lut(lut: &[[f32; 4]], rgb: [f32; 3]) -> [f32; 4] {
 ///    from triggering) plus crisp black outlines on colored fills.
 /// 3. Runs a bounded geodesic BFS inward through connected dark neutral stroke cores up to
 ///    `~1.7 mm` (`~20 px` at 300 DPI), covering bold display type (e.g., 116pt headlines)
-///    without jumping across background gaps or entering smooth dark shadows.
+///    without jumping across background gaps or entering smooth dark shadows, then continues
+///    unboundedly into connected genuine solid neutral-black graphic interiors (`cont_tone_dark == 0`,
+///    `chroma < 0.05`, deep black `lum < 0.11` or flat uniform dark fill `contrast5 < 0.04`) so
+///    wide solid black shapes never drop out to screened CMYK rosettes in their centers.
 pub(crate) fn compute_keyline_weights(lum: &[f32], chroma: &[f32], w: usize, h: usize, ppmm: f32) -> Vec<f32> {
     let n = w * h;
     if n == 0 {
@@ -324,9 +327,12 @@ pub(crate) fn compute_keyline_weights(lum: &[f32], chroma: &[f32], w: usize, h: 
     let min5_lum = min_filter_gray(&lum_img, 5);
     let max5_lum = max_filter_gray(&lum_img, 5);
     let max3_lum = max_filter_gray(&lum_img, 3);
+    let min5_chroma = min_filter_gray(&chroma_img, 5);
     let max5_chroma = max_filter_gray(&chroma_img, 5);
 
-    // 1. Identify smooth continuous-tone dark neutral regions connected to smooth mid-dark tones.
+    // 1. Identify smooth continuous-tone dark regions (neutral or low-gradient colored photo
+    //    shadows) connected to smooth mid-dark tones. Requiring small 5x5 chroma range (`chr5`)
+    //    prevents sharp flat-color-to-black graphic edges (e.g. red against black) from leaking.
     let mut smooth_mid_dark = vec![0u8; n];
     let mut smooth_dark_domain = vec![0u8; n];
     smooth_mid_dark
@@ -335,12 +341,13 @@ pub(crate) fn compute_keyline_weights(lum: &[f32], chroma: &[f32], w: usize, h: 
         .enumerate()
         .for_each(|(i, (mid, dom))| {
             let c5 = max5_lum.data[i] - min5_lum.data[i];
-            if chroma[i] < 0.08 && c5 < 0.12 {
+            let chr5 = max5_chroma.data[i] - min5_chroma.data[i];
+            if c5 < 0.12 && chr5 < 0.08 {
                 let l = lum[i];
-                if (0.16..=0.65).contains(&l) {
+                if chroma[i] < 0.30 && (0.16..=0.65).contains(&l) {
                     *mid = 1;
                 }
-                if l < 0.20 {
+                if chroma[i] < 0.14 && l < 0.20 {
                     *dom = 1;
                 }
             }
@@ -517,6 +524,49 @@ pub(crate) fn compute_keyline_weights(lum: &[f32], chroma: &[f32], w: usize, h: 
             }
         }
         std::mem::swap(&mut frontier, &mut next_frontier);
+    }
+
+    // 3b. Continue flood-filling unboundedly into connected solid neutral-black graphic interiors.
+    //     Every pixel reached at distance < max_dist already expanded all of its `dark_core`
+    //     neighbors above, so `frontier` holds the exact remaining boundary wave.
+    let is_solid_black_interior = |nb: usize| -> bool {
+        if dark_core[nb] == 0 || chroma[nb] >= 0.05 {
+            return false;
+        }
+        let c5 = max5_lum.data[nb] - min5_lum.data[nb];
+        (lum[nb] < 0.11 && c5 < 0.08) || c5 < 0.04
+    };
+    while let Some(idx) = frontier.pop() {
+        let x = idx % w;
+        let y = idx / w;
+        if x > 0 {
+            let nb = idx - 1;
+            if stroke_core[nb] == 0 && is_solid_black_interior(nb) {
+                stroke_core[nb] = 1;
+                frontier.push(nb);
+            }
+        }
+        if x + 1 < w {
+            let nb = idx + 1;
+            if stroke_core[nb] == 0 && is_solid_black_interior(nb) {
+                stroke_core[nb] = 1;
+                frontier.push(nb);
+            }
+        }
+        if y > 0 {
+            let nb = idx - w;
+            if stroke_core[nb] == 0 && is_solid_black_interior(nb) {
+                stroke_core[nb] = 1;
+                frontier.push(nb);
+            }
+        }
+        if y + 1 < h {
+            let nb = idx + w;
+            if stroke_core[nb] == 0 && is_solid_black_interior(nb) {
+                stroke_core[nb] = 1;
+                frontier.push(nb);
+            }
+        }
     }
 
     // 4. Combine stroke cores + AA edge weights with smooth chroma roll-off.
@@ -1434,6 +1484,302 @@ mod tests {
             assert!(
                 drop > -0.015 && drop < 0.045,
                 "abrupt seam or reversal detected in 65%-95% grayscale ramp: bins={bins:?}, drop={drop}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_cmyk_keep_black_line_preserves_large_solid_black_interior() {
+        let (w, h) = (160, 160);
+        let mut src = RgbImg::filled(w, h, [1.0, 1.0, 1.0]);
+        // Colored band along bottom half background to exercise both white and colored edges
+        for y in 80..h {
+            for x in 0..w {
+                src.set(x, y, [0.92, 0.72, 0.24]);
+            }
+        }
+        // Large 120x120 solid black rectangle (60 px from every edge to center (80, 80),
+        // well beyond 2 * max_dist at 300 DPI)
+        for y in 20..140 {
+            for x in 20..140 {
+                src.set(x, y, [0.03, 0.03, 0.03]);
+            }
+        }
+
+        let art = make_artwork(src.clone());
+        let mut params = base_params();
+        params.cmyk.keep_black_line = true;
+        params.press.density_variation = 0.0;
+        params.press.ink_grain = 0.0;
+        params.cmyk.plate_jitter_um = 0.0;
+        let paper = RgbImg::filled(w, h, [0.95, 0.95, 0.95]);
+
+        let ctx = ProcessCtx {
+            artwork: &art,
+            params: &params,
+            dpi: 300.0,
+            ppmm: 300.0 / 25.4,
+            scale: 1.0,
+            seed: 17,
+            block: false,
+        };
+
+        // 1. Separation must route the deep center (80, 80) and entire interior to k_line
+        let (plates, k_line_opt) = separate_cmyk(&src, &ctx);
+        let k_line = k_line_opt.expect("keep_black_line=true must produce k_line plate");
+
+        for y in (24..136).step_by(8) {
+            for x in (24..136).step_by(8) {
+                let c = plates[0].get(x, y);
+                let m = plates[1].get(x, y);
+                let yp = plates[2].get(x, y);
+                let ks = plates[3].get(x, y);
+                let kl = k_line.get(x, y);
+                assert!(
+                    kl > 0.95,
+                    "solid black interior at ({x},{y}) dropped out of k_line: kl={kl}"
+                );
+                assert!(
+                    c < 0.05 && m < 0.05 && yp < 0.05 && ks < 0.05,
+                    "solid black interior at ({x},{y}) leaked to screened CMYK: C={c}, M={m}, Y={yp}, K_scr={ks}"
+                );
+            }
+        }
+        assert!(k_line.get(80, 80) > 0.95);
+        assert!(
+            plates[0].get(80, 80) < 0.05
+                && plates[1].get(80, 80) < 0.05
+                && plates[2].get(80, 80) < 0.05
+                && plates[3].get(80, 80) < 0.05
+        );
+
+        // 2. Rendered center must stay deeply dark and neutral, matching near-edge black
+        //    with no brownish CMYK halftone rosette drop-out.
+        let mut notes = Vec::new();
+        let out = render(paper, &ctx, &mut notes);
+
+        let patch_stats = |x0: usize, x1: usize, y0: usize, y1: usize| -> ([f32; 3], f32, f32) {
+            let mut sum = [0.0f32; 3];
+            let mut max_lum = 0.0f32;
+            let mut max_chroma = 0.0f32;
+            let mut cnt = 0.0f32;
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let px = out.get(x, y);
+                    sum[0] += px[0];
+                    sum[1] += px[1];
+                    sum[2] += px[2];
+                    max_lum = max_lum.max(luminance_rgb(px));
+                    let ch = px[0].max(px[1]).max(px[2]) - px[0].min(px[1]).min(px[2]);
+                    max_chroma = max_chroma.max(ch);
+                    cnt += 1.0;
+                }
+            }
+            ([sum[0] / cnt, sum[1] / cnt, sum[2] / cnt], max_lum, max_chroma)
+        };
+
+        let (center_rgb, center_max_lum, center_max_chroma) = patch_stats(72, 88, 72, 88);
+        let (edge_rgb, _, _) = patch_stats(24, 36, 72, 88);
+
+        let center_lum = luminance_rgb(center_rgb);
+        let edge_lum = luminance_rgb(edge_rgb);
+        let center_chroma = center_rgb[0].max(center_rgb[1]).max(center_rgb[2])
+            - center_rgb[0].min(center_rgb[1]).min(center_rgb[2]);
+
+        assert!(
+            center_lum < 0.04 && center_max_lum < 0.05,
+            "rendered solid black center is too bright / halftoned: mean_lum={center_lum}, max_lum={center_max_lum}, rgb={center_rgb:?}"
+        );
+        assert!(
+            (center_lum - edge_lum).abs() < 0.01,
+            "rendered solid black center diverges from near-edge black: center_lum={center_lum}, edge_lum={edge_lum}"
+        );
+        assert!(
+            center_chroma < 0.015 && center_max_chroma < 0.02,
+            "rendered solid black center has color/rosette shift: mean_chroma={center_chroma}, max_chroma={center_max_chroma}, rgb={center_rgb:?}"
+        );
+    }
+
+    #[test]
+    fn test_cmyk_keep_black_line_preserves_smooth_dark_shadow_next_to_border() {
+        let (w, h) = (160, 64);
+        let mut src = RgbImg::filled(w, h, [1.0, 1.0, 1.0]);
+
+        // Crisp 2px black frame around x=16..144, y=12..52
+        for y in 12..52 {
+            for x in 16..144 {
+                let on_frame = !(18..142).contains(&x) || !(14..50).contains(&y);
+                if on_frame {
+                    src.set(x, y, [0.02, 0.02, 0.02]);
+                } else {
+                    // Smooth dark grayscale gradient (lum 0.45 -> 0.02) touching the right border
+                    let t = (x - 18) as f32 / (141 - 18) as f32;
+                    let v = 0.45 * (1.0 - t) + 0.02 * t;
+                    src.set(x, y, [v, v, v]);
+                }
+            }
+        }
+
+        let art = make_artwork(src.clone());
+        let mut params = base_params();
+        params.cmyk.keep_black_line = true;
+
+        let ctx = ProcessCtx {
+            artwork: &art,
+            params: &params,
+            dpi: 300.0,
+            ppmm: 300.0 / 25.4,
+            scale: 1.0,
+            seed: 23,
+            block: false,
+        };
+
+        let (plates, k_line_opt) = separate_cmyk(&src, &ctx);
+        let k_line = k_line_opt.expect("keep_black_line=true must produce k_line plate");
+
+        // Crisp black frame pixels must be routed to k_line
+        for &(x, y) in &[(16usize, 32usize), (17, 32), (142, 32), (143, 32), (80, 12), (80, 51)] {
+            assert!(
+                k_line.get(x, y) > 0.95,
+                "crisp black border at ({x},{y}) should route to k_line: got {}",
+                k_line.get(x, y)
+            );
+            assert!(
+                plates[0].get(x, y) < 0.05
+                    && plates[1].get(x, y) < 0.05
+                    && plates[2].get(x, y) < 0.05
+                    && plates[3].get(x, y) < 0.05,
+                "crisp black border at ({x},{y}) should not leak to screened CMYK"
+            );
+        }
+
+        // Smooth dark shadow interior (including very dark end lum ~ 0.02..0.12 near the right border)
+        // must remain halftoned (k_line == 0) and carried on screened CMYK plates.
+        for y in 16..48 {
+            for x in 110..141 {
+                let kl = k_line.get(x, y);
+                assert!(
+                    kl < 1e-4,
+                    "smooth dark gradient interior at ({x},{y}) bled into k_line: kl={kl}"
+                );
+            }
+        }
+        assert!(
+            plates[3].get(136, 32) > 0.30,
+            "smooth dark gradient interior should stay on screened K plate: got {}",
+            plates[3].get(136, 32)
+        );
+    }
+
+    #[test]
+    fn test_cmyk_keep_black_line_preserves_colored_shadow_fading_to_black() {
+        let (w, h) = (160, 64);
+        let mut src = RgbImg::filled(w, h, [1.0, 1.0, 1.0]);
+
+        // Crisp 2px black frame around a smooth sepia/navy shadow fading to near-black
+        for y in 12..52 {
+            for x in 16..144 {
+                let on_frame = !(18..142).contains(&x) || !(14..50).contains(&y);
+                if on_frame {
+                    src.set(x, y, [0.02, 0.02, 0.02]);
+                } else {
+                    let t = (x - 18) as f32 / (141 - 18) as f32;
+                    let r = 0.36 * (1.0 - t) + 0.02 * t;
+                    let g = 0.22 * (1.0 - t) + 0.02 * t;
+                    let b = 0.14 * (1.0 - t) + 0.025 * t;
+                    src.set(x, y, [r, g, b]);
+                }
+            }
+        }
+
+        let art = make_artwork(src.clone());
+        let mut params = base_params();
+        params.cmyk.keep_black_line = true;
+        let ctx = ProcessCtx {
+            artwork: &art,
+            params: &params,
+            dpi: 300.0,
+            ppmm: 300.0 / 25.4,
+            scale: 1.0,
+            seed: 19,
+            block: false,
+        };
+
+        let (_plates, k_line_opt) = separate_cmyk(&src, &ctx);
+        let k_line = k_line_opt.expect("keep_black_line=true must produce k_line");
+
+        assert!(
+            k_line.get(16, 32) > 0.95 && k_line.get(143, 32) > 0.95,
+            "crisp black frame should stay on k_line"
+        );
+        for y in 16..48 {
+            for x in 110..141 {
+                let kl = k_line.get(x, y);
+                assert!(
+                    kl < 1e-4,
+                    "smooth colored shadow fading to black at ({x},{y}) bled into k_line: kl={kl}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_cmyk_keep_black_line_solid_black_next_to_saturated_red_aa_edge() {
+        // Reproduces graphic artwork where a large solid black shape (e.g. vinyl record)
+        // meets a saturated red fill across a 2px anti-aliased boundary.
+        let (w, h) = (160, 120);
+        let red = [0.78_f32, 0.125, 0.094];
+        let black = [0.078_f32, 0.070, 0.063];
+        let mut src = RgbImg::filled(w, h, red);
+
+        for y in 16..104 {
+            for x in 16..144 {
+                let dist_edge = (x - 16).min(143 - x).min(y - 16).min(103 - y);
+                let col = match dist_edge {
+                    0 => [
+                        red[0] * 0.65 + black[0] * 0.35,
+                        red[1] * 0.65 + black[1] * 0.35,
+                        red[2] * 0.65 + black[2] * 0.35,
+                    ],
+                    1 => [
+                        red[0] * 0.25 + black[0] * 0.75,
+                        red[1] * 0.25 + black[1] * 0.75,
+                        red[2] * 0.25 + black[2] * 0.75,
+                    ],
+                    _ => black,
+                };
+                src.set(x, y, col);
+            }
+        }
+
+        let art = make_artwork(src.clone());
+        let mut params = base_params();
+        params.cmyk.keep_black_line = true;
+        let ctx = ProcessCtx {
+            artwork: &art,
+            params: &params,
+            dpi: 300.0,
+            ppmm: 300.0 / 25.4,
+            scale: 1.0,
+            seed: 23,
+            block: false,
+        };
+
+        let (plates, k_line_opt) = separate_cmyk(&src, &ctx);
+        let k_line = k_line_opt.expect("keep_black_line=true must produce k_line");
+
+        for &(x, y) in &[(80usize, 60usize), (40, 40), (120, 80)] {
+            assert!(
+                k_line.get(x, y) > 0.90,
+                "solid black interior next to red AA edge at ({x},{y}) must stay on k_line: got {}",
+                k_line.get(x, y)
+            );
+            assert!(
+                plates[0].get(x, y) < 0.05
+                    && plates[1].get(x, y) < 0.05
+                    && plates[2].get(x, y) < 0.05
+                    && plates[3].get(x, y) < 0.05,
+                "solid black interior next to red AA edge at ({x},{y}) must not leak to screened CMYK"
             );
         }
     }

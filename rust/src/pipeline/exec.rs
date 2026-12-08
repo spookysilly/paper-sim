@@ -8,23 +8,25 @@ use rand::Rng;
 use rayon::prelude::*;
 
 use crate::img::{
-    gaussian_filter_1d, gaussian_filter_gray, linear_to_srgb_img, linear_to_srgb_val,
+    distance_transform_edt, gaussian_filter_1d, gaussian_filter_gray, linear_to_srgb_img, linear_to_srgb_val,
     luminance_rgb, percentile_mut, rand_normal, resize_cov, rng_for, shift_gray, smooth_noise,
     srgb_to_linear_img, srgb_to_linear_rgb, BorderMode, GrayImg, RgbImg,
 };
-use crate::model::{PaperParams, RisoDrum, ScanParams, ScreenLayer, XeroxParams};
-use crate::press::{compensate_gain, dot_gain_curve, ink_transmittance, screen, ScreenOpts};
-use crate::processes::{
-    artwork_luminance, cmyk, letterpress, riso, screenprint, thermal, xerox,
+use crate::model::{PaperParams, RisoDrum, ScanParams, XeroxParams};
+use crate::press::{
+    compensate_gain, dot_gain_curve, ink_transmittance, screen, streaks_1d as press_streaks_1d,
+    ScreenOpts,
 };
+use crate::typeink;
+use crate::processes::{artwork_luminance, cmyk, letterpress, riso, thermal, xerox};
 use crate::scan::scan_stage;
 use crate::simulate::synthetic_reverse;
 
 use super::steps::{
-    validate_screen_method, DebossSheetFx, DepositMode, DepositStep, DyeBleedFx, InkBleedSpec,
-    MeshToothSpec, MisregisterSpec, PipelineStep, RollerMarksFx, ScanFx, ScreenMethod, ScreenStep,
-    SeparateStep, SheetFxStep, SpiritFadeFx, SquashHaloSpec, SubstrateStep, ThermalHeadFx,
-    TransferStep, WoodgrainSpec, XeroxCopyFx,
+    validate_screen_method, DebossSheetFx, DepositMode, DepositStep, InkBleedSpec, MisregisterSpec,
+    InkLaySpec, PipelineStep, RollerMarksFx, ScanFx, ScreenMethod, ScreenStep, SeparateStep,
+    SheetFxStep, SquashHaloSpec, SubstrateStep, ThermalHeadFx, TransferStep, WoodgrainSpec,
+    XeroxCopyFx,
 };
 use super::{Plate, SheetState};
 
@@ -151,6 +153,7 @@ fn exec_substrate(state: &mut SheetState, step: &SubstrateStep, seed: i64) -> Re
         grain: step.grain,
         fibres: step.fibres,
         mottle: step.mottle,
+        mottle_mm: step.mottle_mm.max(0.1),
         creases: step.creases.max(0),
         specks: step.specks,
         flecks: step.flecks,
@@ -197,7 +200,7 @@ fn exec_substrate(state: &mut SheetState, step: &SubstrateStep, seed: i64) -> Re
     }
 
     // Record true bare-paper linear reflectance so downstream sheet_fx (like thermal_head)
-    // distinguish bare kraft/colored paper from opaque light inks printed over it.
+    // distinguish bare kraft/colored paper from ink printed over it.
     let n_pix = (w * h).max(1);
     let step_s = (n_pix / 4096).max(1);
     let mut sum_rgb = [0.0f64; 3];
@@ -524,45 +527,6 @@ fn exec_separate(state: &mut SheetState, step: &SeparateStep, seed: i64) {
             state
                 .notes
                 .push(format!("separate: spot_drums ({} drums)", drums.len()));
-        }
-        SeparateStep::Posterize {
-            layers,
-            paper_threshold,
-            underbase_trap,
-        } => {
-            if layers.is_empty() {
-                state.notes.push("separate: posterize (0 layers)".to_string());
-                return;
-            }
-            let screen_layers: Vec<ScreenLayer> = layers
-                .iter()
-                .map(|l| ScreenLayer {
-                    name: l.name.clone(),
-                    color: l.color,
-                    opacity: l.opacity.clamp(0.0, 1.0),
-                    misregistration_um: [0.0, 0.0],
-                })
-                .collect();
-            let mut masks =
-                screenprint::separate_spot_layers(src, &screen_layers, *paper_threshold);
-            if *underbase_trap {
-                screenprint::apply_underbase_trapping(&mut masks, &screen_layers, state.ppmm);
-            }
-            for (l, cov) in layers.iter().zip(masks.into_iter()) {
-                state.plates.push(Plate {
-                    name: l.name.clone(),
-                    color: l.color,
-                    coverage: cov,
-                    opacity: l.opacity.clamp(0.0, 1.0),
-                    density: 1.0,
-                    density_mod: None,
-                    unscreened: false,
-                });
-            }
-            state.notes.push(format!(
-                "separate: posterize ({} layers, trap={underbase_trap})",
-                layers.len()
-            ));
         }
         SeparateStep::Luminance {
             name,
@@ -917,66 +881,6 @@ fn multiply_density_mod(plate: &mut Plate, mult: &[f32]) {
     }
 }
 
-fn apply_transfer_mesh_tooth(
-    plate: &mut Plate,
-    spec: &MeshToothSpec,
-    plate_idx: usize,
-    dpi: f32,
-    ppmm: f32,
-    seed: i64,
-) {
-    let (w, h) = (plate.coverage.w, plate.coverage.h);
-    if w == 0 || h == 0 || !plate.coverage.any_nonzero() {
-        return;
-    }
-    plate.coverage = screenprint::apply_mesh_edge_tooth(
-        &plate.coverage,
-        spec.lpi,
-        spec.roughness,
-        dpi,
-        plate_idx,
-        seed,
-    );
-    let streak_amt = spec.squeegee_streaks.clamp(0.0, 1.0);
-    if streak_amt > 1e-4 {
-        let streak = screenprint::squeegee_streak_field(
-            h,
-            w,
-            spec.squeegee_angle_deg,
-            ppmm,
-            plate_idx,
-            seed,
-        );
-        let mut trng = rng_for(seed, &format!("transfer_tooth_{plate_idx}"));
-        let tooth = smooth_noise(h, w, (0.12 * ppmm).max(0.55), (1.0, 1.0), &mut trng);
-
-        let mut d_mult = vec![1.0f32; w * h];
-        plate
-            .coverage
-            .data
-            .par_iter_mut()
-            .zip(d_mult.par_iter_mut())
-            .enumerate()
-            .for_each(|(idx, (cov, dm))| {
-                let m = *cov;
-                if m <= 1e-4 {
-                    return;
-                }
-                let st = streak.data[idx];
-                let tt = tooth.data[idx];
-                let pinhole = if st < -0.55 && tt < -0.75 {
-                    ((-0.55 - st) * (-0.75 - tt) * streak_amt * 0.22).clamp(0.0, 0.32)
-                } else {
-                    0.0
-                };
-                let sq_cov = (1.0 - pinhole + streak_amt * 0.03 * st).clamp(0.68, 1.0);
-                *cov = (m * sq_cov).clamp(0.0, 1.0);
-                *dm = (1.0 + streak_amt * 0.14 * st).clamp(0.72, 1.28);
-            });
-        multiply_density_mod(plate, &d_mult);
-    }
-}
-
 fn apply_transfer_ink_bleed(
     plate: &mut Plate,
     spec: &InkBleedSpec,
@@ -1161,6 +1065,129 @@ fn apply_transfer_woodgrain(
     multiply_density_mod(plate, &d_mult);
 }
 
+/// Uneven ink lay inside solids (shared physics with the page-model type stage:
+/// `typeink::solid_density_map`, `apply_solid_mottle`, `apply_pinholes` and
+/// `press::streaks_1d`). Solid density, mottle, and pinholes are weighted by
+/// inside distance so edges, thin rules and small type keep full density and
+/// are never holed; `starvation` streaks run across the full plate.
+fn apply_transfer_ink_lay(
+    plate: &mut Plate,
+    spec: &InkLaySpec,
+    plate_idx: usize,
+    ppmm: f32,
+    seed: i64,
+) {
+    let (w, h) = (plate.coverage.w, plate.coverage.h);
+    if w == 0 || h == 0 || !ppmm.is_finite() || ppmm <= 0.0 || !plate.coverage.any_nonzero() {
+        return;
+    }
+
+    let solid_density = if spec.solid_density.is_finite() {
+        spec.solid_density.clamp(0.1, 2.0)
+    } else {
+        1.0
+    };
+    let solid_mottle = if spec.solid_mottle.is_finite() {
+        spec.solid_mottle.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let mottle_mm = if spec.mottle_mm.is_finite() {
+        spec.mottle_mm.clamp(0.2, 200.0)
+    } else {
+        5.0
+    };
+    let pinholes = if spec.pinholes.is_finite() {
+        spec.pinholes.max(0.0)
+    } else {
+        0.0
+    };
+    let pinhole_clustering = if spec.pinhole_clustering.is_finite() {
+        spec.pinhole_clustering.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let starvation = if spec.starvation.is_finite() {
+        spec.starvation.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+
+    let need_dt = solid_density != 1.0 || solid_mottle > 0.0 || pinholes > 0.0;
+    let need_dens = solid_density != 1.0 || solid_mottle > 0.0 || starvation > 0.0;
+    if !need_dt && !need_dens {
+        return;
+    }
+
+    let inv_ppmm = 1.0 / ppmm;
+    let mut rng = rng_for(seed, &format!("transfer_inklay_{plate_idx}_{}", plate.name));
+
+    let dt = if need_dt {
+        // Solid mask from lightly blurred coverage so a screened (dotted) plate still
+        // reads as solid where its dots merge; continuous plates are barely affected.
+        let sig = (0.08 * ppmm).max(0.6);
+        let soft = gaussian_filter_gray(&plate.coverage, sig, sig, BorderMode::Reflect);
+        let mask: Vec<bool> = soft.data.par_iter().map(|&v| v > 0.5).collect();
+        Some(distance_transform_edt(&mask, w, h))
+    } else {
+        None
+    };
+
+    let mut dens = if need_dens {
+        Some(if solid_density != 1.0 {
+            typeink::solid_density_map(dt.as_ref().unwrap(), 1.0, solid_density, inv_ppmm)
+        } else {
+            GrayImg::filled(w, h, 1.0)
+        })
+    } else {
+        None
+    };
+
+    if solid_mottle > 0.0 || pinholes > 0.0 {
+        let inner = typeink::solid_interior_weight(dt.as_ref().unwrap(), inv_ppmm);
+        if solid_mottle > 0.0 {
+            let dens_img = dens.as_mut().unwrap();
+            typeink::apply_solid_mottle(
+                dens_img,
+                &inner,
+                solid_mottle,
+                &[
+                    ((mottle_mm * ppmm).max(1.0), 0.8),
+                    ((0.3 * mottle_mm * ppmm).max(1.0), 0.45),
+                ],
+                &mut rng,
+            );
+            dens_img.data.par_iter_mut().for_each(|dv| {
+                *dv = dv.clamp(0.05, 2.5);
+            });
+        }
+        if pinholes > 0.0 {
+            typeink::apply_pinholes(
+                &mut plate.coverage,
+                &inner,
+                pinholes,
+                pinhole_clustering,
+                ppmm,
+                &mut rng,
+            );
+        }
+    }
+
+    if starvation > 0.0 {
+        let dens_img = dens.as_mut().unwrap();
+        let st = press_streaks_1d(h, w, ppmm, &spec.starvation_dir, &mut rng);
+        let st_is_y = spec.starvation_dir == "y";
+        dens_img.data.par_iter_mut().enumerate().for_each(|(i, dv)| {
+            let sv = if st_is_y { st[i % w] } else { st[i / w] };
+            *dv *= 1.0 - starvation * sv;
+        });
+    }
+
+    if let Some(dens_img) = dens {
+        multiply_density_mod(plate, &dens_img.data);
+    }
+}
+
 fn apply_transfer_misregister(
     plate: &mut Plate,
     spec: &MisregisterSpec,
@@ -1208,7 +1235,6 @@ fn apply_transfer_misregister(
 
 fn exec_transfer(state: &mut SheetState, step: &TransferStep, seed: i64) {
     let (w, h) = (state.sheet_lin.w, state.sheet_lin.h);
-    let dpi = state.dpi;
     let ppmm = state.ppmm;
 
     let wood_mask = step.woodgrain.as_ref().and_then(|wg| {
@@ -1233,9 +1259,6 @@ fn exec_transfer(state: &mut SheetState, step: &TransferStep, seed: i64) {
         }
         touched += 1;
 
-        if let Some(ref mt) = step.mesh_tooth {
-            apply_transfer_mesh_tooth(plate, mt, idx, dpi, ppmm, seed);
-        }
         if let Some(ref ib) = step.ink_bleed {
             apply_transfer_ink_bleed(plate, ib, idx, ppmm, seed);
         }
@@ -1245,15 +1268,15 @@ fn exec_transfer(state: &mut SheetState, step: &TransferStep, seed: i64) {
         if let (Some(ref wg), Some(ref wm)) = (&step.woodgrain, &wood_mask) {
             apply_transfer_woodgrain(plate, wg, wm);
         }
+        if let Some(ref il) = step.ink_lay {
+            apply_transfer_ink_lay(plate, il, idx, ppmm, seed);
+        }
         if let Some(ref mr) = step.misregister {
             apply_transfer_misregister(plate, mr, ppmm, seed);
         }
     }
 
     let mut applied = Vec::new();
-    if step.mesh_tooth.is_some() {
-        applied.push("mesh_tooth");
-    }
     if step.ink_bleed.is_some() {
         applied.push("ink_bleed");
     }
@@ -1262,6 +1285,9 @@ fn exec_transfer(state: &mut SheetState, step: &TransferStep, seed: i64) {
     }
     if step.woodgrain.is_some() {
         applied.push("woodgrain");
+    }
+    if step.ink_lay.is_some() {
+        applied.push("ink_lay");
     }
     if step.misregister.is_some() {
         applied.push("misregister");
@@ -1426,126 +1452,17 @@ fn exec_deposit(state: &mut SheetState, step: &DepositStep, seed: i64) {
                 .notes
                 .push(format!("deposit: translucent ({n_plates} plate(s))"));
         }
-        DepositMode::Opaque {
-            ink_thickness,
-            light_angle_deg,
-            paper_tooth,
-        } => {
-            let thickness = ink_thickness.clamp(0.0, 1.0);
-            let tooth_amt = paper_tooth.clamp(0.0, 1.0);
-            let rad = light_angle_deg.to_radians();
-            let lx = rad.cos();
-            let ly = -rad.sin();
-
-            for (j, plate) in state.plates.iter().enumerate() {
-                if !plate.coverage.any_nonzero() {
-                    continue;
-                }
-                let mut trng = rng_for(seed, &format!("deposit_opaque_tooth_{j}"));
-                let tooth = if tooth_amt > 1e-4 {
-                    Some(smooth_noise(
-                        h,
-                        w,
-                        (0.12 * ppmm).max(0.55),
-                        (1.0, 1.0),
-                        &mut trng,
-                    ))
-                } else {
-                    None
-                };
-
-                let ink_lin = srgb_to_linear_rgb(plate.color);
-                let opacity = plate.opacity.clamp(0.0, 1.0);
-                let mask = &plate.coverage;
-                let dm = plate.density_mod.as_ref();
-
-                state
-                    .sheet_lin
-                    .data
-                    .par_chunks_exact_mut(w * 3)
-                    .enumerate()
-                    .for_each(|(y, out_row)| {
-                        let row_off = y * w;
-                        let ym = y.saturating_sub(1);
-                        let yp = (y + 1).min(h - 1);
-
-                        for x in 0..w {
-                            let idx = row_off + x;
-                            let m = mask.data[idx].clamp(0.0, 1.0);
-
-                            let bevel = if thickness > 0.0 {
-                                let xm = x.saturating_sub(1);
-                                let xp = (x + 1).min(w - 1);
-                                let gx = mask.data[y * w + xp] - mask.data[y * w + xm];
-                                let gy = mask.data[yp * w + x] - mask.data[ym * w + x];
-                                (gx * lx + gy * ly).clamp(-1.0, 1.0)
-                            } else {
-                                0.0
-                            };
-
-                            if m <= 1e-4 && bevel.abs() <= 0.04 {
-                                continue;
-                            }
-
-                            let p = x * 3;
-                            if m > 1e-4 {
-                                let tt = tooth.as_ref().map(|t| t.data[idx]).unwrap_or(0.0);
-                                let dm_v = dm.map(|d| d.data[idx]).unwrap_or(1.0);
-                                let ink_mod = (1.0 + tooth_amt * 0.28 * tt)
-                                    .clamp(0.84, 1.16)
-                                    / dm_v.clamp(0.75, 1.35);
-                                let pinhole = if tooth_amt > 0.0 && tt < -1.15 {
-                                    ((-1.15 - tt) * tooth_amt * 0.45).clamp(0.0, 0.35)
-                                } else {
-                                    0.0
-                                };
-                                let alpha_eff = (m * opacity * (1.0 - pinhole)).clamp(0.0, 1.0);
-                                let inv_a = 1.0 - alpha_eff;
-
-                                for ch in 0..3 {
-                                    let ink_c = (ink_lin[ch] * ink_mod).clamp(0.0, 1.0);
-                                    out_row[p + ch] = (out_row[p + ch] * inv_a + ink_c * alpha_eff)
-                                        .clamp(0.0, 1.0);
-                                }
-                            }
-
-                            if thickness > 0.0 && bevel.abs() > 0.04 {
-                                let rim = if m > 0.15 {
-                                    thickness * 0.08 * bevel
-                                } else if bevel < 0.0 {
-                                    thickness * 0.05 * bevel
-                                } else {
-                                    0.0
-                                };
-                                if rim != 0.0 {
-                                    for ch in 0..3 {
-                                        let base = out_row[p + ch];
-                                        let delta = if rim > 0.0 {
-                                            rim * (0.35 + 0.65 * (1.0 - base))
-                                        } else {
-                                            rim * (0.35 + 0.65 * base)
-                                        };
-                                        out_row[p + ch] = (base + delta).clamp(0.0, 1.0);
-                                    }
-                                }
-                            }
-                        }
-                    });
-            }
-
-            state
-                .notes
-                .push(format!("deposit: opaque ({n_plates} plate(s))"));
-        }
         DepositMode::DebossRelief {
             depth,
             width_um,
             light_angle_deg,
             plate_pressure_var,
+            pressure_mm,
         } => {
             let mut rng = rng_for(seed, "deposit_deboss");
             let pressure_mult: Vec<f32> = if *plate_pressure_var > 1e-4 {
-                let p_noise = smooth_noise(h, w, (35.0 * ppmm).max(8.0), (1.0, 1.0), &mut rng);
+                let p_mm = pressure_mm.clamp(0.5, 500.0);
+                let p_noise = smooth_noise(h, w, (p_mm * ppmm).max(8.0), (1.0, 1.0), &mut rng);
                 let pv = *plate_pressure_var;
                 p_noise
                     .data
@@ -1647,12 +1564,6 @@ fn exec_deposit(state: &mut SheetState, step: &DepositStep, seed: i64) {
 // ============================================================================
 
 fn exec_sheet_fx(state: &mut SheetState, step: &SheetFxStep, seed: i64) {
-    if let Some(ref fx) = step.dye_bleed {
-        exec_fx_dye_bleed(state, fx, seed);
-    }
-    if let Some(ref fx) = step.spirit_fade {
-        exec_fx_spirit_fade(state, fx, seed);
-    }
     if let Some(ref fx) = step.roller_marks {
         exec_fx_roller_marks(state, fx, seed);
     }
@@ -1722,100 +1633,6 @@ fn exec_fx_roller_marks(state: &mut SheetState, fx: &RollerMarksFx, seed: i64) {
     state.notes.push(format!(
         "sheet_fx: roller_marks (strength={:.2}, smudge={:.2})",
         fx.strength, fx.smudge
-    ));
-}
-
-fn exec_fx_spirit_fade(state: &mut SheetState, fx: &SpiritFadeFx, seed: i64) {
-    let (w, h) = (state.sheet_lin.w, state.sheet_lin.h);
-    let spirit_fade = fx.fade.max(0.0);
-    let edge_washout = if !state.block {
-        fx.edge_washout.max(0.0)
-    } else {
-        0.0
-    };
-    if w == 0 || h == 0 || (spirit_fade <= 1e-4 && edge_washout <= 1e-4) {
-        return;
-    }
-    sync_scanned_to_linear(state);
-
-    let pw = effective_substrate_lin(state);
-    let mut rng = rng_for(seed, "fx_spirit_fade");
-
-    let fade_2d = smooth_noise(h, w, (30.0 * state.ppmm).max(8.0), (1.0, 1.0), &mut rng);
-    let band_x: Vec<f32> = {
-        let mut raw_x = vec![0.0f32; w];
-        for v in &mut raw_x {
-            *v = rand_normal(&mut rng);
-        }
-        let sm = gaussian_filter_1d(&raw_x, (6.0 * state.ppmm).max(3.0), BorderMode::Reflect);
-        let mean = sm.iter().map(|&v| v as f64).sum::<f64>() / (w as f64);
-        let var = sm
-            .iter()
-            .map(|&v| {
-                let d = v as f64 - mean;
-                d * d
-            })
-            .sum::<f64>()
-            / (w as f64);
-        let inv_std = 1.0 / (var.max(1e-8).sqrt() as f32);
-        sm.into_iter()
-            .map(|v| ((v - mean as f32) * inv_std).clamp(-2.0, 2.0))
-            .collect()
-    };
-
-    let decay_px = (12.0 * state.ppmm).min(0.25 * w.min(h) as f32).max(2.0);
-    let inv_decay = 1.0 / decay_px;
-    let inv_h = 1.0 / (h.max(1) as f32);
-
-    state
-        .sheet_lin
-        .data
-        .par_chunks_exact_mut(w * 3)
-        .enumerate()
-        .for_each(|(y, row)| {
-            let row_off = y * w;
-            let y_frac = y as f32 * inv_h;
-            let dy_edge = y.min(h - 1 - y) as f32;
-            for (x, &bx) in band_x.iter().enumerate() {
-                let idx = row_off + x;
-                let p = x * 3;
-                let rr = (row[p] / pw[0]).clamp(1e-4, 1.2);
-                let rg = (row[p + 1] / pw[1]).clamp(1e-4, 1.2);
-                let rb = (row[p + 2] / pw[2]).clamp(1e-4, 1.2);
-                let min_rel = rr.min(rg).min(rb);
-                if min_rel >= 0.995 {
-                    continue;
-                }
-
-                let f2 = fade_2d.data[idx];
-                let fade_field =
-                    (0.50 + 0.30 * f2 + 0.14 * bx + 0.12 * (y_frac - 0.5)).clamp(0.0, 1.25);
-                let spirit_mult =
-                    (1.0 - spirit_fade * (0.45 + 0.55 * fade_field)).clamp(0.25, 1.15);
-
-                let wash_mult = if edge_washout > 1e-4 {
-                    let dx_edge = x.min(w - 1 - x) as f32;
-                    let dist = dx_edge.min(dy_edge);
-                    let edge_f = (-dist * inv_decay).exp();
-                    let mod_edge = (edge_f * (1.0 + 0.25 * f2)).clamp(0.0, 1.0);
-                    (1.0 - edge_washout * 0.65 * mod_edge).clamp(0.25, 1.0)
-                } else {
-                    1.0
-                };
-
-                let transfer = (spirit_mult * wash_mult).clamp(0.18, 1.15);
-                let rels = [rr, rg, rb];
-                for ch in 0..3 {
-                    if rels[ch] < 1.0 {
-                        row[p + ch] = (pw[ch] * rels[ch].powf(transfer)).clamp(0.0, 1.0);
-                    }
-                }
-            }
-        });
-
-    state.notes.push(format!(
-        "sheet_fx: spirit_fade (fade={:.2}, edge_washout={:.2})",
-        fx.fade, fx.edge_washout
     ));
 }
 
@@ -1956,8 +1773,8 @@ fn exec_fx_thermal_head(state: &mut SheetState, fx: &ThermalHeadFx, seed: i64) {
                         let mut target = if rels[ch] <= 1.0 {
                             (pw_safe[ch] * rels[ch].powf(heat_dens)).clamp(0.0, 1.0)
                         } else {
-                            // Opaque ink lighter than substrate (e.g. cream on kraft): modulate
-                            // contrast relative to substrate so cool bands & dead nozzles expose stock.
+                            // Light tone brighter than substrate: modulate contrast relative
+                            // to substrate so cool bands & dead nozzles expose stock.
                             let delta = cur[ch] - pw_safe[ch];
                             (pw_safe[ch] + delta * heat_dens.clamp(0.15, 1.25)).clamp(0.0, 1.0)
                         };
@@ -2022,120 +1839,6 @@ fn exec_fx_deboss_sheet(state: &mut SheetState, fx: &DebossSheetFx) {
     state.notes.push(format!(
         "sheet_fx: deboss_sheet (depth={:.2}, angle={:.0}deg)",
         fx.depth, fx.light_angle_deg
-    ));
-}
-
-fn exec_fx_dye_bleed(state: &mut SheetState, fx: &DyeBleedFx, seed: i64) {
-    let (w, h) = (state.sheet_lin.w, state.sheet_lin.h);
-    let bleed_px = (fx.bleed_um.clamp(0.0, 2000.0) / 1000.0 * state.ppmm).max(0.0);
-    let wick_amt = fx.fiber_wick.max(0.0);
-    if w == 0 || h == 0 || (bleed_px <= 1e-4 && wick_amt <= 1e-4) {
-        return;
-    }
-    sync_scanned_to_linear(state);
-
-    let pw = effective_substrate_lin(state);
-    let n = w * h;
-
-    // 1. Extract per-channel ink absorption relative to sheet paper white
-    let mut abs_r = vec![0.0f32; n];
-    let mut abs_g = vec![0.0f32; n];
-    let mut abs_b = vec![0.0f32; n];
-    abs_r
-        .par_iter_mut()
-        .zip(abs_g.par_iter_mut())
-        .zip(abs_b.par_iter_mut())
-        .zip(state.sheet_lin.data.par_chunks_exact(3))
-        .for_each(|(((ar, ag), ab), px)| {
-            *ar = (1.0 - (px[0] / pw[0]).clamp(0.0, 1.0)).clamp(0.0, 1.0);
-            *ag = (1.0 - (px[1] / pw[1]).clamp(0.0, 1.0)).clamp(0.0, 1.0);
-            *ab = (1.0 - (px[2] / pw[2]).clamp(0.0, 1.0)).clamp(0.0, 1.0);
-        });
-
-    let abs_imgs = [
-        GrayImg { w, h, data: abs_r },
-        GrayImg { w, h, data: abs_g },
-        GrayImg { w, h, data: abs_b },
-    ];
-
-    // 2. Shared anisotropic paper-fiber wicking field (stretched horizontally along paper grain)
-    let mut rng = rng_for(seed, "fx_dye_bleed");
-    let (wick_coarse, wick_fine) = if wick_amt > 1e-4 {
-        (
-            Some(smooth_noise(
-                h,
-                w,
-                (0.35 * state.ppmm).max(1.1),
-                (0.55, 1.92),
-                &mut rng,
-            )),
-            Some(smooth_noise(
-                h,
-                w,
-                (0.12 * state.ppmm).max(0.65),
-                (0.55, 1.92),
-                &mut rng,
-            )),
-        )
-    } else {
-        (None, None)
-    };
-
-    let sig1 = (bleed_px * 0.55).max(0.5);
-    let sig2 = (bleed_px * 1.65).max(1.2);
-
-    let bleed_channel = |ch: &GrayImg| -> GrayImg {
-        let core = letterpress::fast_blur_gray(ch, sig1);
-        let halo = letterpress::fast_blur_gray(ch, sig2);
-        let data: Vec<f32> = (0..n)
-            .into_par_iter()
-            .map(|idx| {
-                let c_core = core.data[idx];
-                let c_halo = halo.data[idx];
-                if c_core <= 1e-5 && c_halo <= 1e-5 {
-                    return 0.0;
-                }
-                let wick_n = match (&wick_coarse, &wick_fine) {
-                    (Some(wc), Some(wf)) => {
-                        (0.60 * wc.data[idx] + 0.40 * wf.data[idx]).clamp(-1.8, 1.8)
-                    }
-                    _ => 0.0,
-                };
-                let edge_zone = (c_halo - 0.85 * c_core).max(0.0);
-                let wick_weight = (edge_zone + 0.06 * c_core).min(c_halo);
-                (0.72 * c_core + 0.34 * c_halo + 0.34 * wick_weight * wick_amt * 0.65 * wick_n)
-                    .clamp(0.0, 1.0)
-            })
-            .collect();
-        GrayImg { w, h, data }
-    };
-
-    let bled_r = bleed_channel(&abs_imgs[0]);
-    let bled_g = bleed_channel(&abs_imgs[1]);
-    let bled_b = bleed_channel(&abs_imgs[2]);
-
-    // 3. Re-multiply bled absorption onto local paper estimate (keeps bare paper texture intact)
-    state
-        .sheet_lin
-        .data
-        .par_chunks_exact_mut(3)
-        .enumerate()
-        .for_each(|(i, px)| {
-            let max_orig = abs_imgs[0].data[i]
-                .max(abs_imgs[1].data[i])
-                .max(abs_imgs[2].data[i]);
-            let bare_w = 1.0 - smoothstep(0.02, 0.20, max_orig);
-            let p0 = pw[0] * (1.0 - bare_w) + px[0] * bare_w;
-            let p1 = pw[1] * (1.0 - bare_w) + px[1] * bare_w;
-            let p2 = pw[2] * (1.0 - bare_w) + px[2] * bare_w;
-            px[0] = (p0 * (1.0 - bled_r.data[i])).clamp(0.0, 1.0);
-            px[1] = (p1 * (1.0 - bled_g.data[i])).clamp(0.0, 1.0);
-            px[2] = (p2 * (1.0 - bled_b.data[i])).clamp(0.0, 1.0);
-        });
-
-    state.notes.push(format!(
-        "sheet_fx: dye_bleed (bleed={:.0}um, wick={:.2})",
-        fx.bleed_um, fx.fiber_wick
     ));
 }
 

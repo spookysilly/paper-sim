@@ -1,4 +1,4 @@
-//! Export any existing `PressParams` preset (all 9 custom process presets and
+//! Export any existing `PressParams` preset (custom process presets and
 //! vintage publication presets) into an equivalent declarative `Recipe`.
 
 use std::collections::HashMap;
@@ -6,10 +6,9 @@ use std::collections::HashMap;
 use crate::model::PressParams;
 
 use super::steps::{
-    DepositMode, DepositStep, InkBleedSpec, MeshToothSpec, MisregisterSpec, PipelineStep,
-    PosterizeLayerSpec, Recipe, RollerMarksFx, ScanFx, ScreenMethod, ScreenStep, SeparateStep,
-    SheetFxStep, SpiritFadeFx, SpotDrumSpec, SquashHaloSpec, SubstrateStep, ThermalHeadFx,
-    TransferStep, WoodgrainSpec, XeroxCopyFx,
+    DepositMode, DepositStep, InkLaySpec, MisregisterSpec, PipelineStep, Recipe, RollerMarksFx, ScanFx,
+    ScreenMethod, ScreenStep, SeparateStep, SheetFxStep, SpotDrumSpec, SquashHaloSpec,
+    SubstrateStep, ThermalHeadFx, TransferStep, WoodgrainSpec, XeroxCopyFx,
 };
 
 fn substrate_from_params(params: &PressParams) -> SubstrateStep {
@@ -21,6 +20,7 @@ fn substrate_from_params(params: &PressParams) -> SubstrateStep {
         grain: pa.grain,
         fibres: pa.fibres,
         mottle: pa.mottle,
+        mottle_mm: pa.mottle_mm,
         creases: pa.creases,
         fold: 0.0,
         specks: pa.specks,
@@ -45,6 +45,28 @@ fn scan_from_params(params: &PressParams) -> ScanFx {
         edge_shade: sc.edge_shade,
         jpeg_quality: sc.jpeg_quality,
         grey: sc.grey,
+    }
+}
+
+/// Carry a publication preset's solid-ink film behaviour (`type.solid_density`,
+/// `solid_mottle`, `pinholes`, `pinhole_clustering`, `press.starvation`) into an
+/// `ink_lay` transfer. `mottle_mm` = 1.0 matches the type stage's mottle scale.
+fn ink_lay_from_params(params: &PressParams) -> Option<InkLaySpec> {
+    let ty = &params.r#type;
+    let pr = &params.press;
+    let spec = InkLaySpec {
+        solid_mottle: ty.solid_mottle.max(0.0),
+        mottle_mm: 1.0,
+        solid_density: ty.solid_density,
+        pinholes: ty.pinholes.max(0.0),
+        pinhole_clustering: ty.pinhole_clustering,
+        starvation: pr.starvation.max(0.0),
+        starvation_dir: if pr.starvation_dir == "x" { "x" } else { "y" }.to_string(),
+    };
+    if spec.is_noop() {
+        None
+    } else {
+        Some(spec)
     }
 }
 
@@ -360,100 +382,9 @@ pub fn export_preset_to_recipe(params: &PressParams) -> Recipe {
                     width_um: lp.deboss_width_um,
                     light_angle_deg: lp.light_angle_deg,
                     plate_pressure_var: lp.plate_pressure_var,
+                    pressure_mm: 35.0,
                 },
             }));
-        }
-        Some("screenprint") => {
-            let sp = &params.screenprint;
-            let layers: Vec<PosterizeLayerSpec> = sp
-                .layers
-                .iter()
-                .map(|l| PosterizeLayerSpec {
-                    name: l.name.clone(),
-                    color: l.color,
-                    opacity: l.opacity,
-                })
-                .collect();
-
-            steps.push(PipelineStep::Separate(SeparateStep::Posterize {
-                layers,
-                paper_threshold: sp.paper_threshold,
-                underbase_trap: true,
-            }));
-
-            let mut offsets = HashMap::new();
-            for l in &sp.layers {
-                if l.misregistration_um[0].abs() > 1e-3 || l.misregistration_um[1].abs() > 1e-3 {
-                    offsets.insert(l.name.clone(), l.misregistration_um);
-                }
-            }
-            let misregister = if offsets.is_empty() {
-                None
-            } else {
-                Some(MisregisterSpec {
-                    offset_um: None,
-                    offsets_um: offsets,
-                    jitter_um: 0.0,
-                })
-            };
-
-            steps.push(PipelineStep::Transfer(TransferStep {
-                plates: None,
-                misregister,
-                mesh_tooth: Some(MeshToothSpec {
-                    lpi: sp.mesh_lpi,
-                    roughness: sp.mesh_roughness,
-                    squeegee_streaks: sp.squeegee_streak,
-                    squeegee_angle_deg: sp.squeegee_angle_deg,
-                }),
-                ..Default::default()
-            }));
-
-            steps.push(PipelineStep::Deposit(DepositStep {
-                clear_plates: true,
-                mode: DepositMode::Opaque {
-                    ink_thickness: sp.ink_thickness,
-                    light_angle_deg: 135.0,
-                    paper_tooth: 0.08,
-                },
-            }));
-        }
-        Some("mimeograph") => {
-            let mp = &params.mimeograph;
-            steps.push(PipelineStep::Separate(SeparateStep::Luminance {
-                name: "dye".to_string(),
-                color: mp.dye_color,
-                density: mp.density,
-                contrast: 1.0,
-                gamma: 1.0,
-                accent_color: None,
-                accent_name: None,
-            }));
-            steps.push(PipelineStep::Transfer(TransferStep {
-                ink_bleed: Some(InkBleedSpec {
-                    bleed_um: mp.bleed_um,
-                    fiber_wick: mp.fiber_wick,
-                    edge_roughness_um: 6.0,
-                }),
-                ..Default::default()
-            }));
-            steps.push(PipelineStep::Deposit(DepositStep {
-                clear_plates: true,
-                mode: DepositMode::Translucent {
-                    overprint_multiply: 0.96,
-                    ink_grain: 0.04,
-                    trapping: 0.0,
-                },
-            }));
-            if mp.spirit_fade > 1e-4 || mp.edge_washout > 1e-4 {
-                steps.push(PipelineStep::SheetFx(SheetFxStep {
-                    spirit_fade: Some(SpiritFadeFx {
-                        fade: mp.spirit_fade,
-                        edge_washout: mp.edge_washout,
-                    }),
-                    ..Default::default()
-                }));
-            }
         }
         Some("thermal") => {
             let tp = &params.thermal;
@@ -631,6 +562,22 @@ pub fn export_preset_to_recipe(params: &PressParams) -> Recipe {
                         },
                     }));
                 }
+            }
+
+            // Solid ink lay runs on the continuous plates, right after separation.
+            if let Some(il) = ink_lay_from_params(params) {
+                let pos = steps
+                    .iter()
+                    .position(|s| matches!(s, PipelineStep::Separate(_)))
+                    .map(|i| i + 1)
+                    .unwrap_or(steps.len());
+                steps.insert(
+                    pos,
+                    PipelineStep::Transfer(TransferStep {
+                        ink_lay: Some(il),
+                        ..Default::default()
+                    }),
+                );
             }
 
             if params.r#type.squash_halo > 0.15 {

@@ -5,8 +5,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{bail, Context, Result};
 use papel::model::{list_presets, load_preset, PressParams};
 use papel::pipeline::{
-    DebossSheetFx, DyeBleedFx, PipelineStep, Recipe, RollerMarksFx, SheetFxStep, ThermalHeadFx,
-    XeroxCopyFx,
+    DebossSheetFx, PipelineStep, Recipe, RollerMarksFx, SheetFxStep, ThermalHeadFx, XeroxCopyFx,
 };
 use serde_json::{json, Value};
 
@@ -16,8 +15,6 @@ pub enum ProcessKind {
     Riso,
     Xerox,
     Letterpress,
-    Screenprint,
-    Mimeograph,
     Thermal,
 }
 
@@ -27,8 +24,6 @@ impl ProcessKind {
             Some("riso") => Self::Riso,
             Some("xerox") => Self::Xerox,
             Some("letterpress") => Self::Letterpress,
-            Some("screenprint") => Self::Screenprint,
-            Some("mimeograph") => Self::Mimeograph,
             Some("thermal") => Self::Thermal,
             _ => Self::CmykOffset,
         }
@@ -40,8 +35,6 @@ impl ProcessKind {
             Self::Riso => "Risograph",
             Self::Xerox => "Xerox",
             Self::Letterpress => "Letterpress",
-            Self::Screenprint => "Screenprint",
-            Self::Mimeograph => "Mimeograph",
             Self::Thermal => "Thermal",
         }
     }
@@ -78,16 +71,6 @@ pub enum SliderId {
     LetterpressLightAngle,
     LetterpressSquashHalo,
     LetterpressWoodgrain,
-    // Screenprint
-    ScreenOpacity,
-    ScreenMeshTooth,
-    ScreenSqueegee,
-    ScreenPlateShift,
-    // Mimeograph
-    MimeoBleed,
-    MimeoFiberWick,
-    MimeoSpiritFade,
-    MimeoEdgeWashout,
     // Thermal
     ThermalDotPx,
     ThermalHeatBanding,
@@ -96,7 +79,6 @@ pub enum SliderId {
     // Composable Stack Passes
     StackXeroxGenerations,
     StackDebossDepth,
-    StackDyeBleedUm,
     StackThermalBanding,
     StackRollerMarks,
 }
@@ -105,16 +87,14 @@ pub enum SliderId {
 pub enum StackPassId {
     XeroxRecopy,
     DebossRelief,
-    DyeBleed,
     ThermalBanding,
     RollerTracks,
 }
 
 impl StackPassId {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 4] = [
         Self::XeroxRecopy,
         Self::DebossRelief,
-        Self::DyeBleed,
         Self::ThermalBanding,
         Self::RollerTracks,
     ];
@@ -123,7 +103,6 @@ impl StackPassId {
         match self {
             Self::XeroxRecopy => "+ Xerox Recopy",
             Self::DebossRelief => "+ Deboss Relief",
-            Self::DyeBleed => "+ Dye Bleed",
             Self::ThermalBanding => "+ Thermal Band",
             Self::RollerTracks => "+ Roller Tracks",
         }
@@ -133,7 +112,6 @@ impl StackPassId {
         match self {
             Self::XeroxRecopy => "xerox",
             Self::DebossRelief => "deboss",
-            Self::DyeBleed => "bleed",
             Self::ThermalBanding => "thermal",
             Self::RollerTracks => "roller",
         }
@@ -143,19 +121,17 @@ impl StackPassId {
         match self {
             Self::XeroxRecopy => &STACK_SLIDERS[0],
             Self::DebossRelief => &STACK_SLIDERS[1],
-            Self::DyeBleed => &STACK_SLIDERS[2],
-            Self::ThermalBanding => &STACK_SLIDERS[3],
-            Self::RollerTracks => &STACK_SLIDERS[4],
+            Self::ThermalBanding => &STACK_SLIDERS[2],
+            Self::RollerTracks => &STACK_SLIDERS[3],
         }
     }
 
     fn physical_order(self) -> u8 {
         match self {
-            Self::DyeBleed => 0,
-            Self::RollerTracks => 1,
-            Self::ThermalBanding => 2,
-            Self::DebossRelief => 3,
-            Self::XeroxRecopy => 4,
+            Self::RollerTracks => 0,
+            Self::ThermalBanding => 1,
+            Self::DebossRelief => 2,
+            Self::XeroxRecopy => 3,
         }
     }
 }
@@ -167,8 +143,6 @@ pub struct StackPasses {
     pub xerox_generations: f32,
     pub deboss_relief: bool,
     pub deboss_depth: f32,
-    pub dye_bleed: bool,
-    pub dye_bleed_um: f32,
     pub thermal_banding: bool,
     pub thermal_banding_amt: f32,
     pub roller_tracks: bool,
@@ -182,8 +156,6 @@ impl Default for StackPasses {
             xerox_generations: 2.0,
             deboss_relief: false,
             deboss_depth: 0.75,
-            dye_bleed: false,
-            dye_bleed_um: 160.0,
             thermal_banding: false,
             thermal_banding_amt: 0.60,
             roller_tracks: false,
@@ -206,7 +178,6 @@ impl StackPasses {
     pub fn any_enabled(&self) -> bool {
         self.xerox_recopy
             || self.deboss_relief
-            || self.dye_bleed
             || self.thermal_banding
             || self.roller_tracks
     }
@@ -222,7 +193,6 @@ impl StackPasses {
         match id {
             StackPassId::XeroxRecopy => self.xerox_recopy,
             StackPassId::DebossRelief => self.deboss_relief,
-            StackPassId::DyeBleed => self.dye_bleed,
             StackPassId::ThermalBanding => self.thermal_banding,
             StackPassId::RollerTracks => self.roller_tracks,
         }
@@ -232,7 +202,6 @@ impl StackPasses {
         let slot = match id {
             StackPassId::XeroxRecopy => &mut self.xerox_recopy,
             StackPassId::DebossRelief => &mut self.deboss_relief,
-            StackPassId::DyeBleed => &mut self.dye_bleed,
             StackPassId::ThermalBanding => &mut self.thermal_banding,
             StackPassId::RollerTracks => &mut self.roller_tracks,
         };
@@ -245,21 +214,9 @@ impl StackPasses {
     }
 
     /// Emit active stack passes as physical-order `PipelineStep`s:
-    /// Dye Bleed -> Roller Tracks -> Thermal Banding -> Deboss Relief -> Xerox Recopy.
+    /// Roller Tracks -> Thermal Banding -> Deboss Relief -> Xerox Recopy.
     pub fn to_pipeline_steps(&self) -> Vec<PipelineStep> {
         let mut steps = Vec::new();
-
-        if self.dye_bleed {
-            let bleed_um = self.dye_bleed_um.clamp(40.0, 320.0);
-            let fiber_wick = (bleed_um / 320.0 * 0.65).clamp(0.15, 0.70);
-            steps.push(PipelineStep::SheetFx(SheetFxStep {
-                dye_bleed: Some(DyeBleedFx {
-                    bleed_um,
-                    fiber_wick,
-                }),
-                ..Default::default()
-            }));
-        }
 
         if self.roller_tracks {
             let strength = self.roller_marks_amt.clamp(0.10, 1.00);
@@ -319,8 +276,8 @@ impl StackPasses {
     }
 
     /// Partition `steps` into `(extra_steps, stack_passes)`, extracting only trailing steps
-    /// that losslessly match Studio's 5 stack-pass shapes in non-duplicating physical order.
-    /// Non-shortcut steps (e.g. `transfer`, `deposit`, `spirit_fade`, `scan`), customized
+    /// that losslessly match Studio's 4 stack-pass shapes in non-duplicating physical order.
+    /// Non-shortcut steps (e.g. `transfer`, `deposit`, `scan`), customized
     /// `SheetFx` steps, and steps preceding them are preserved verbatim in `extra_steps`.
     pub fn split_pipeline_steps(steps: &[PipelineStep]) -> (Vec<PipelineStep>, Self) {
         let mut out = Self::default();
@@ -336,10 +293,6 @@ impl StackPasses {
                 break;
             }
             match pass_id {
-                StackPassId::DyeBleed => {
-                    out.dye_bleed = true;
-                    out.dye_bleed_um = val;
-                }
                 StackPassId::RollerTracks => {
                     out.roller_tracks = true;
                     out.roller_marks_amt = val;
@@ -371,7 +324,7 @@ impl StackPasses {
     }
 
     /// Parse a CLI `--stack` specification such as `xerox`, `xerox:3`, `deboss:0.85`,
-    /// `bleed:180`, `thermal:0.65`, or `roller:0.50`.
+    /// `thermal:0.65`, or `roller:0.50`.
     pub fn apply_cli_spec(&mut self, spec: &str) -> Result<()> {
         let trimmed = spec.trim();
         if trimmed.is_empty() {
@@ -407,12 +360,6 @@ impl StackPasses {
                     self.deboss_depth = v.clamp(0.10, 1.20);
                 }
             }
-            "bleed" | "dye" | "dye_bleed" | "dye-bleed" => {
-                self.dye_bleed = true;
-                if let Some(v) = parsed_val {
-                    self.dye_bleed_um = v.clamp(40.0, 320.0);
-                }
-            }
             "thermal" | "thermal_head" | "thermal-head" | "thermal_banding" | "thermal-banding" => {
                 self.thermal_banding = true;
                 if let Some(v) = parsed_val {
@@ -428,7 +375,7 @@ impl StackPasses {
             }
             other => {
                 bail!(
-                    "unknown --stack pass '{other}' (expected one of: xerox, deboss, bleed, thermal, roller)"
+                    "unknown --stack pass '{other}' (expected one of: xerox, deboss, thermal, roller)"
                 );
             }
         }
@@ -438,19 +385,6 @@ impl StackPasses {
     /// Emit compact shorthand JSON strings for each enabled pass (for `papel --append`).
     pub fn to_cli_append_jsons(&self) -> Vec<String> {
         let mut out = Vec::new();
-        if self.dye_bleed {
-            let bleed_um = self.dye_bleed_um.clamp(40.0, 320.0);
-            let fiber_wick = (bleed_um / 320.0 * 0.65).clamp(0.15, 0.70);
-            out.push(
-                json!({
-                    "dye_bleed": {
-                        "bleed_um": clean_json_f32(bleed_um),
-                        "fiber_wick": clean_json_f32(fiber_wick),
-                    }
-                })
-                .to_string(),
-            );
-        }
         if self.roller_tracks {
             let strength = self.roller_marks_amt.clamp(0.10, 1.00);
             out.push(
@@ -555,10 +489,8 @@ const PROCESS_ORDER: &[&str] = &[
     "cmyk-offset-vintage",
     "riso-pink-blue",
     "riso-3c-zine",
-    "screenprint-poster",
     "letterpress-broadside",
     "xerox-zine-1982",
-    "mimeograph-ditto-1968",
     "thermal-receipt",
 ];
 
@@ -568,10 +500,8 @@ fn preset_short_label(name: &str) -> String {
         "cmyk-offset-vintage" => "Offset Vintage".to_string(),
         "riso-pink-blue" => "Riso Pink/Blue".to_string(),
         "riso-3c-zine" => "Riso 3-Color".to_string(),
-        "screenprint-poster" => "Screenprint".to_string(),
         "letterpress-broadside" => "Letterpress".to_string(),
         "xerox-zine-1982" => "Xerox Zine".to_string(),
-        "mimeograph-ditto-1968" => "Mimeograph".to_string(),
         "thermal-receipt" => "Thermal".to_string(),
         "literary-weekly-1960-bw" => "Literary Weekly".to_string(),
         "mail-order-catalog-1963" => "Mail-Order Catalog".to_string(),
@@ -598,8 +528,8 @@ fn preset_short_label(name: &str) -> String {
 }
 
 /// Lists all usable presets sorted with physical processes first (in clean logical order:
-/// cmyk-comic-1964, cmyk-offset-vintage, riso-pink-blue, riso-3c-zine, screenprint-poster,
-/// letterpress-broadside, xerox-zine-1982, mimeograph-ditto-1968, thermal-receipt) followed by
+/// cmyk-comic-1964, cmyk-offset-vintage, riso-pink-blue, riso-3c-zine,
+/// letterpress-broadside, xerox-zine-1982, thermal-receipt) followed by
 /// publication/vintage presets.
 pub fn available_presets() -> Vec<PresetOption> {
     let Ok(infos) = list_presets() else {
@@ -891,92 +821,6 @@ const LETTERPRESS_SLIDERS: &[SliderSpec] = &[
     },
 ];
 
-const SCREENPRINT_SLIDERS: &[SliderSpec] = &[
-    SliderSpec {
-        id: SliderId::ScreenOpacity,
-        key: "screenprint.opacity",
-        label: "Ink Opacity",
-        min: 0.4,
-        max: 1.0,
-        step: 0.01,
-        unit: "",
-        decimals: 2,
-    },
-    SliderSpec {
-        id: SliderId::ScreenMeshTooth,
-        key: "screenprint.mesh_roughness",
-        label: "Mesh Tooth",
-        min: 0.0,
-        max: 1.0,
-        step: 0.02,
-        unit: "",
-        decimals: 2,
-    },
-    SliderSpec {
-        id: SliderId::ScreenSqueegee,
-        key: "screenprint.squeegee_streak",
-        label: "Squeegee Pull",
-        min: 0.0,
-        max: 0.6,
-        step: 0.02,
-        unit: "",
-        decimals: 2,
-    },
-    SliderSpec {
-        id: SliderId::ScreenPlateShift,
-        key: "screenprint.plate_shift_um",
-        label: "Plate Shift",
-        min: 0.0,
-        max: 400.0,
-        step: 5.0,
-        unit: "µm",
-        decimals: 0,
-    },
-];
-
-const MIMEOGRAPH_SLIDERS: &[SliderSpec] = &[
-    SliderSpec {
-        id: SliderId::MimeoBleed,
-        key: "mimeograph.bleed_um",
-        label: "Alcohol Bleed",
-        min: 0.0,
-        max: 250.0,
-        step: 5.0,
-        unit: "µm",
-        decimals: 0,
-    },
-    SliderSpec {
-        id: SliderId::MimeoFiberWick,
-        key: "mimeograph.fiber_wick",
-        label: "Fiber Wick",
-        min: 0.0,
-        max: 1.0,
-        step: 0.02,
-        unit: "",
-        decimals: 2,
-    },
-    SliderSpec {
-        id: SliderId::MimeoSpiritFade,
-        key: "mimeograph.spirit_fade",
-        label: "Spirit Fade",
-        min: 0.0,
-        max: 0.8,
-        step: 0.02,
-        unit: "",
-        decimals: 2,
-    },
-    SliderSpec {
-        id: SliderId::MimeoEdgeWashout,
-        key: "mimeograph.edge_washout",
-        label: "Edge Washout",
-        min: 0.0,
-        max: 0.6,
-        step: 0.02,
-        unit: "",
-        decimals: 2,
-    },
-];
-
 const THERMAL_SLIDERS: &[SliderSpec] = &[
     SliderSpec {
         id: SliderId::ThermalDotPx,
@@ -1042,16 +886,6 @@ const STACK_SLIDERS: &[SliderSpec] = &[
         decimals: 2,
     },
     SliderSpec {
-        id: SliderId::StackDyeBleedUm,
-        key: "stack.dye_bleed_um",
-        label: "Dye Bleed",
-        min: 40.0,
-        max: 320.0,
-        step: 10.0,
-        unit: "µm",
-        decimals: 0,
-    },
-    SliderSpec {
         id: SliderId::StackThermalBanding,
         key: "stack.thermal_banding",
         label: "Thermal Banding",
@@ -1083,8 +917,6 @@ pub fn process_sliders(kind: ProcessKind) -> &'static [SliderSpec] {
         ProcessKind::Riso => RISO_SLIDERS,
         ProcessKind::Xerox => XEROX_SLIDERS,
         ProcessKind::Letterpress => LETTERPRESS_SLIDERS,
-        ProcessKind::Screenprint => SCREENPRINT_SLIDERS,
-        ProcessKind::Mimeograph => MIMEOGRAPH_SLIDERS,
         ProcessKind::Thermal => THERMAL_SLIDERS,
     }
 }
@@ -1102,14 +934,6 @@ const RISO_FALLBACK_DIRS: [[f32; 2]; 4] = [
     [0.832_050_3, -0.554_700_2],
     [-0.728_180_5, 0.685_385_4],
     [0.629_424_2, -0.777_061_9],
-    [-0.8, -0.6],
-];
-
-/// Unit-length fallback misregistration directions for non-anchor Screenprint layers when baseline is zero.
-const SCREEN_FALLBACK_DIRS: [[f32; 2]; 4] = [
-    [0.8, -0.6],
-    [-0.661_621_6, 0.749_837_8],
-    [0.6, 0.8],
     [-0.8, -0.6],
 ];
 
@@ -1132,15 +956,6 @@ fn riso_max_drift(params: &PressParams) -> f32 {
         .drums
         .iter()
         .map(|d| vec2_norm(d.misregistration_um))
-        .fold(0.0f32, f32::max)
-}
-
-fn screen_max_shift(params: &PressParams) -> f32 {
-    params
-        .screenprint
-        .layers
-        .iter()
-        .map(|l| vec2_norm(l.misregistration_um))
         .fold(0.0f32, f32::max)
 }
 
@@ -1179,11 +994,9 @@ fn pipeline_step_approx_eq(a: &PipelineStep, b: &PipelineStep, eps: f64) -> bool
 
 fn sheet_fx_active_count(fx: &SheetFxStep) -> usize {
     usize::from(fx.roller_marks.is_some())
-        + usize::from(fx.spirit_fade.is_some())
         + usize::from(fx.thermal_head.is_some())
         + usize::from(fx.xerox_copy.is_some())
         + usize::from(fx.deboss_sheet.is_some())
-        + usize::from(fx.dye_bleed.is_some())
         + usize::from(fx.scan.is_some())
 }
 
@@ -1195,17 +1008,7 @@ fn match_studio_stack_step(step: &PipelineStep) -> Option<(StackPassId, f32)> {
         return None;
     }
 
-    let (pass_id, val, candidate) = if let Some(ref b) = fx.dye_bleed {
-        if !b.bleed_um.is_finite() || !(40.0..=320.0).contains(&b.bleed_um) {
-            return None;
-        }
-        let s = StackPasses {
-            dye_bleed: true,
-            dye_bleed_um: b.bleed_um,
-            ..Default::default()
-        };
-        (StackPassId::DyeBleed, b.bleed_um, s)
-    } else if let Some(ref r) = fx.roller_marks {
+    let (pass_id, val, candidate) = if let Some(ref r) = fx.roller_marks {
         if !r.strength.is_finite() || !(0.10..=1.00).contains(&r.strength) {
             return None;
         }
@@ -1281,11 +1084,8 @@ fn is_direct_cli_set_slider(id: SliderId) -> bool {
         SliderId::Seed
             | SliderId::CmykPlateDrift
             | SliderId::RisoDrumDrift
-            | SliderId::ScreenOpacity
-            | SliderId::ScreenPlateShift
             | SliderId::StackXeroxGenerations
             | SliderId::StackDebossDepth
-            | SliderId::StackDyeBleedUm
             | SliderId::StackThermalBanding
             | SliderId::StackRollerMarks
     )
@@ -1595,41 +1395,6 @@ impl ParamSession {
                         }
                     }
                 }
-                ProcessKind::Screenprint => {
-                    for (i, layer) in self.current.screenprint.layers.iter().enumerate() {
-                        let base_op = self
-                            .baseline
-                            .screenprint
-                            .layers
-                            .get(i)
-                            .map(|l| l.opacity)
-                            .unwrap_or(0.95);
-                        if (layer.opacity - base_op).abs() > 1e-4 {
-                            parts.push("--set".to_string());
-                            parts.push(format!(
-                                "screenprint.layers.{i}.opacity={}",
-                                format_cli_float(layer.opacity, 2)
-                            ));
-                        }
-                        let base_v = self
-                            .baseline
-                            .screenprint
-                            .layers
-                            .get(i)
-                            .map(|l| l.misregistration_um)
-                            .unwrap_or([0.0, 0.0]);
-                        if (layer.misregistration_um[0] - base_v[0]).abs() > 1e-3
-                            || (layer.misregistration_um[1] - base_v[1]).abs() > 1e-3
-                        {
-                            parts.push("--set".to_string());
-                            parts.push(shell_quote(&format!(
-                                "screenprint.layers.{i}.misregistration_um=[{},{}]",
-                                format_cli_float(layer.misregistration_um[0], 1),
-                                format_cli_float(layer.misregistration_um[1], 1),
-                            )));
-                        }
-                    }
-                }
                 _ => {}
             }
         }
@@ -1680,23 +1445,6 @@ impl ParamSession {
             SliderId::LetterpressLightAngle => self.current.letterpress.light_angle_deg,
             SliderId::LetterpressSquashHalo => self.current.letterpress.squash_halo,
             SliderId::LetterpressWoodgrain => self.current.letterpress.woodgrain,
-            // Screenprint
-            SliderId::ScreenOpacity => {
-                let layers = &self.current.screenprint.layers;
-                if layers.is_empty() {
-                    0.95
-                } else {
-                    layers.iter().map(|l| l.opacity).sum::<f32>() / layers.len() as f32
-                }
-            }
-            SliderId::ScreenMeshTooth => self.current.screenprint.mesh_roughness,
-            SliderId::ScreenSqueegee => self.current.screenprint.squeegee_streak,
-            SliderId::ScreenPlateShift => screen_max_shift(&self.current),
-            // Mimeograph
-            SliderId::MimeoBleed => self.current.mimeograph.bleed_um,
-            SliderId::MimeoFiberWick => self.current.mimeograph.fiber_wick,
-            SliderId::MimeoSpiritFade => self.current.mimeograph.spirit_fade,
-            SliderId::MimeoEdgeWashout => self.current.mimeograph.edge_washout,
             // Thermal
             SliderId::ThermalDotPx => self.current.thermal.dot_px,
             SliderId::ThermalHeatBanding => self.current.thermal.heat_banding,
@@ -1705,7 +1453,6 @@ impl ParamSession {
             // Composable Stack Passes
             SliderId::StackXeroxGenerations => self.stack_passes.xerox_generations,
             SliderId::StackDebossDepth => self.stack_passes.deboss_depth,
-            SliderId::StackDyeBleedUm => self.stack_passes.dye_bleed_um,
             SliderId::StackThermalBanding => self.stack_passes.thermal_banding_amt,
             SliderId::StackRollerMarks => self.stack_passes.roller_marks_amt,
         }
@@ -1879,63 +1626,6 @@ impl ParamSession {
                 self.current.letterpress.woodgrain = value.clamp(0.0, 0.8);
             }
 
-            // Screenprint
-            SliderId::ScreenOpacity => {
-                let v = value.clamp(0.4, 1.0);
-                if (v - self.get(SliderId::ScreenOpacity)).abs() <= 1e-6 {
-                    return;
-                }
-                for layer in &mut self.current.screenprint.layers {
-                    layer.opacity = v;
-                }
-            }
-            SliderId::ScreenMeshTooth => {
-                self.current.screenprint.mesh_roughness = value.clamp(0.0, 1.0);
-            }
-            SliderId::ScreenSqueegee => {
-                self.current.screenprint.squeegee_streak = value.clamp(0.0, 0.6);
-            }
-            SliderId::ScreenPlateShift => {
-                let target = value.clamp(0.0, 400.0);
-                let base_max = screen_max_shift(&self.baseline);
-                if base_max > 1e-4 {
-                    let scale = target / base_max;
-                    for (i, layer) in self.current.screenprint.layers.iter_mut().enumerate() {
-                        let base_v = self
-                            .baseline
-                            .screenprint
-                            .layers
-                            .get(i)
-                            .map(|l| l.misregistration_um)
-                            .unwrap_or([0.0, 0.0]);
-                        layer.misregistration_um = [base_v[0] * scale, base_v[1] * scale];
-                    }
-                } else {
-                    for (i, layer) in self.current.screenprint.layers.iter_mut().enumerate() {
-                        if i == 0 {
-                            layer.misregistration_um = [0.0, 0.0];
-                        } else {
-                            let dir = SCREEN_FALLBACK_DIRS[(i - 1) % SCREEN_FALLBACK_DIRS.len()];
-                            layer.misregistration_um = [dir[0] * target, dir[1] * target];
-                        }
-                    }
-                }
-            }
-
-            // Mimeograph
-            SliderId::MimeoBleed => {
-                self.current.mimeograph.bleed_um = value.clamp(0.0, 250.0);
-            }
-            SliderId::MimeoFiberWick => {
-                self.current.mimeograph.fiber_wick = value.clamp(0.0, 1.0);
-            }
-            SliderId::MimeoSpiritFade => {
-                self.current.mimeograph.spirit_fade = value.clamp(0.0, 0.8);
-            }
-            SliderId::MimeoEdgeWashout => {
-                self.current.mimeograph.edge_washout = value.clamp(0.0, 0.6);
-            }
-
             // Thermal
             SliderId::ThermalDotPx => {
                 self.current.thermal.dot_px = value.clamp(1.0, 4.0);
@@ -1956,9 +1646,6 @@ impl ParamSession {
             }
             SliderId::StackDebossDepth => {
                 self.stack_passes.deboss_depth = value.clamp(0.10, 1.20);
-            }
-            SliderId::StackDyeBleedUm => {
-                self.stack_passes.dye_bleed_um = value.clamp(40.0, 320.0);
             }
             SliderId::StackThermalBanding => {
                 self.stack_passes.thermal_banding_amt = value.clamp(0.10, 1.20);
@@ -1981,8 +1668,6 @@ mod tests {
             ProcessKind::Riso => "riso-pink-blue",
             ProcessKind::Xerox => "xerox-zine-1982",
             ProcessKind::Letterpress => "letterpress-broadside",
-            ProcessKind::Screenprint => "screenprint-poster",
-            ProcessKind::Mimeograph => "mimeograph-ditto-1968",
             ProcessKind::Thermal => "thermal-receipt",
         }
     }
@@ -2024,8 +1709,6 @@ mod tests {
             ProcessKind::Riso,
             ProcessKind::Xerox,
             ProcessKind::Letterpress,
-            ProcessKind::Screenprint,
-            ProcessKind::Mimeograph,
             ProcessKind::Thermal,
         ];
 
@@ -2125,15 +1808,6 @@ mod tests {
     }
 
     #[test]
-    fn screenprint_plate_shift_keeps_anchor_layer_fixed() {
-        let mut sp = ParamSession::from_preset("screenprint-poster").unwrap();
-        assert_eq!(sp.baseline.screenprint.layers[0].misregistration_um, [0.0, 0.0]);
-        sp.set(SliderId::ScreenPlateShift, 150.0);
-        assert_eq!(sp.current.screenprint.layers[0].misregistration_um, [0.0, 0.0]);
-        assert!((sp.get(SliderId::ScreenPlateShift) - 150.0).abs() <= 1e-2);
-    }
-
-    #[test]
     fn format_value_formats_units_cleanly() {
         let blur = core_sliders()
             .iter()
@@ -2203,12 +1877,6 @@ mod tests {
             .unwrap();
         assert!((blur.max - 100.0).abs() <= 1e-6);
 
-        let shift = process_sliders(ProcessKind::Screenprint)
-            .iter()
-            .find(|s| s.id == SliderId::ScreenPlateShift)
-            .unwrap();
-        assert!((shift.max - 400.0).abs() <= 1e-6);
-
         let presets = available_presets();
         let thermal = presets
             .iter()
@@ -2227,36 +1895,26 @@ mod tests {
         stack.xerox_generations = 3.0;
         stack.deboss_relief = true;
         stack.deboss_depth = 0.85;
-        stack.dye_bleed = true;
-        stack.dye_bleed_um = 200.0;
         stack.thermal_banding = true;
         stack.thermal_banding_amt = 0.65;
         stack.roller_tracks = true;
         stack.roller_marks_amt = 0.50;
         assert!(stack.any_enabled());
-        assert_eq!(stack.enabled_count(), 5);
+        assert_eq!(stack.enabled_count(), 4);
 
         let steps = stack.to_pipeline_steps();
-        assert_eq!(steps.len(), 5);
+        assert_eq!(steps.len(), 4);
 
-        // Verify physical order: DyeBleed -> RollerMarks -> ThermalHead -> DebossSheet -> XeroxCopy
+        // Verify physical order: RollerMarks -> ThermalHead -> DebossSheet -> XeroxCopy
         assert!(matches!(
             &steps[0],
-            PipelineStep::SheetFx(fx)
-                if fx.dye_bleed.as_ref().is_some_and(|b| {
-                    (b.bleed_um - 200.0).abs() < 1e-4
-                        && (b.fiber_wick - (200.0 / 320.0 * 0.65)).abs() < 1e-4
-                })
-        ));
-        assert!(matches!(
-            &steps[1],
             PipelineStep::SheetFx(fx)
                 if fx.roller_marks.as_ref().is_some_and(|r| {
                     (r.strength - 0.50).abs() < 1e-4 && (r.smudge - 0.275).abs() < 1e-4
                 })
         ));
         assert!(matches!(
-            &steps[2],
+            &steps[1],
             PipelineStep::SheetFx(fx)
                 if fx.thermal_head.as_ref().is_some_and(|t| {
                     (t.heat_banding - 0.65).abs() < 1e-4
@@ -2266,7 +1924,7 @@ mod tests {
                 })
         ));
         assert!(matches!(
-            &steps[3],
+            &steps[2],
             PipelineStep::SheetFx(fx)
                 if fx.deboss_sheet.as_ref().is_some_and(|d| {
                     (d.depth - 0.85).abs() < 1e-4
@@ -2275,7 +1933,7 @@ mod tests {
                 })
         ));
         assert!(matches!(
-            &steps[4],
+            &steps[3],
             PipelineStep::SheetFx(fx)
                 if fx.xerox_copy.as_ref().is_some_and(|x| {
                     x.generations == 3
@@ -2289,7 +1947,7 @@ mod tests {
 
         // Verify all emitted CLI append JSONs parse cleanly through papel::pipeline::parse_step_spec
         let jsons = stack.to_cli_append_jsons();
-        assert_eq!(jsons.len(), 5);
+        assert_eq!(jsons.len(), 4);
         let parsed: Vec<PipelineStep> = jsons
             .iter()
             .map(|j| papel::pipeline::parse_step_spec(j).expect("parse append JSON"))
@@ -2304,7 +1962,6 @@ mod tests {
         s.apply_cli_spec("deboss:0.85").unwrap();
         s.apply_cli_spec("xerox:3").unwrap();
         s.apply_cli_spec("roller").unwrap();
-        s.apply_cli_spec("bleed:180").unwrap();
         s.apply_cli_spec("thermal:0.65").unwrap();
 
         assert!(s.deboss_relief);
@@ -2313,8 +1970,6 @@ mod tests {
         assert!((s.xerox_generations - 3.0).abs() < 1e-4);
         assert!(s.roller_tracks);
         assert!((s.roller_marks_amt - 0.45).abs() < 1e-4);
-        assert!(s.dye_bleed);
-        assert!((s.dye_bleed_um - 180.0).abs() < 1e-4);
         assert!(s.thermal_banding);
         assert!((s.thermal_banding_amt - 0.65).abs() < 1e-4);
 
@@ -2422,21 +2077,6 @@ mod tests {
                 "drum {i} grain mismatch"
             );
         }
-
-        // 3. Screenprint Opacity + Plate Shift
-        let mut screen = ParamSession::from_preset("screenprint-poster").unwrap();
-        screen.set(SliderId::ScreenOpacity, 0.72);
-        screen.set(SliderId::ScreenPlateShift, 310.0);
-        let screen_cmd = screen.build_cli_command(Some(Path::new("poster.png")), None, true);
-        assert!(screen_cmd.contains("--block"));
-        assert!(screen_cmd.contains("--set screenprint.layers.0.opacity=0.72"));
-        assert!(screen_cmd.contains("screenprint.layers.1.misregistration_um=["));
-        let screen_sets = extract_cli_sets(&screen_cmd);
-        let mut applied_screen = load_preset("screenprint-poster").unwrap();
-        papel::model::apply_sets(&mut applied_screen, &screen_sets)
-            .expect("Screenprint --set overrides must apply cleanly");
-        assert!((applied_screen.screenprint.layers[0].opacity - 0.72).abs() < 1e-3);
-        assert!((screen_max_shift(&applied_screen) - 310.0).abs() < 1.0);
     }
 
     #[test]
@@ -2454,8 +2094,8 @@ mod tests {
         let transfer_step =
             papel::pipeline::parse_step_spec(r#"{"transfer":{"misregister":{"jitter_um":30}}}"#)
                 .unwrap();
-        let spirit_step =
-            papel::pipeline::parse_step_spec(r#"{"spirit_fade":{"fade":0.55}}"#).unwrap();
+        let scan_noise_step =
+            papel::pipeline::parse_step_spec(r#"{"scan":{"noise":0.015}}"#).unwrap();
         let custom_xerox = papel::pipeline::parse_step_spec(
             r#"{"xerox_copy":{"generations":2,"contrast":2.4,"color_ghost":0.0}}"#,
         )
@@ -2474,7 +2114,7 @@ mod tests {
 
         let mut combined = vec![
             transfer_step.clone(),
-            spirit_step.clone(),
+            scan_noise_step.clone(),
             custom_xerox.clone(),
             custom_deboss.clone(),
         ];

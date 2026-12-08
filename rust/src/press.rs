@@ -963,7 +963,7 @@ fn slur_cov(a: &GrayImg, px: f32, angle_deg: f32) -> GrayImg {
     }
 }
 
-fn streaks_1d(h: usize, w: usize, ppmm: f32, direction: &str, rng: &mut impl Rng) -> Vec<f32> {
+pub(crate) fn streaks_1d(h: usize, w: usize, ppmm: f32, direction: &str, rng: &mut impl Rng) -> Vec<f32> {
     let n = if direction == "y" { w } else { h };
     if n == 0 {
         return Vec::new();
