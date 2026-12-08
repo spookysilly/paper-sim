@@ -1408,7 +1408,7 @@ fn ink_signature(dens_tiles: &[&RgbImg], t: usize, fx: f64, fy: f64) -> [f64; 3]
     let n = (t * t) as f64;
     for tile in dens_tiles {
         let mut mean = [0.0f64; 3];
-        for px in tile.data.chunks_exact(3) {
+        for px in tile.data.as_chunks::<3>().0 {
             mean[0] += px[0] as f64;
             mean[1] += px[1] as f64;
             mean[2] += px[2] as f64;
@@ -1417,7 +1417,7 @@ fn ink_signature(dens_tiles: &[&RgbImg], t: usize, fx: f64, fy: f64) -> [f64; 3]
             *m /= n;
         }
         let mut f_vec = [Complex::new(0.0f64, 0.0f64); 3];
-        for (idx, px) in tile.data.chunks_exact(3).enumerate() {
+        for (idx, px) in tile.data.as_chunks::<3>().0.iter().enumerate() {
             let er = e_re[idx];
             let ei = e_im[idx];
             for c in 0..3 {
@@ -1761,7 +1761,7 @@ fn detect_screens_full(
                 .map(|tile| {
                     let mut v = Vec::with_capacity(n_pix);
                     let mut sum = 0.0_f64;
-                    for px in tile.data.chunks_exact(3) {
+                    for px in tile.data.as_chunks::<3>().0 {
                         let f = px[ch] as f64;
                         sum += f;
                         v.push(f);
@@ -2552,7 +2552,9 @@ fn analyse_inner(
     let tol_grey = 1.0f32 / 255.0 + 1e-6;
     let is_grey = work_rgb
         .data
-        .chunks_exact(3)
+        .as_chunks::<3>()
+        .0
+        .iter()
         .all(|px| (px[0] - px[1]).abs() <= tol_grey && (px[1] - px[2]).abs() <= tol_grey);
 
     let mut pm = if full_profile {

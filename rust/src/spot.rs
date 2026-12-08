@@ -494,7 +494,7 @@ pub fn unmix_artwork_rgb(
         } else {
             for ((dst, px), &al) in plate_data
                 .iter_mut()
-                .zip(rgb.data.chunks_exact(3))
+                .zip(rgb.data.as_chunks::<3>().0)
                 .zip(alpha.data.iter())
             {
                 let r = (px[0] * rgb_scale).clamp(0.0, 1.0);
@@ -537,7 +537,7 @@ pub fn unmix_artwork_rgb(
     let mut art = PageArtwork::blank(w, h, dpi);
     art.name = name.to_string();
     let mut slot_idx = 0usize;
-    for (ink, plate) in inks.iter().zip(plates.into_iter()) {
+    for (ink, plate) in inks.iter().zip(plates) {
         if ink.name.eq_ignore_ascii_case("K") {
             art.line.insert("K".to_string(), plate);
         } else {

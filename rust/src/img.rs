@@ -197,8 +197,8 @@ impl RgbImg {
                 px.copy_from_slice(&val);
             });
         } else {
-            for px in data.chunks_exact_mut(3) {
-                px.copy_from_slice(&val);
+            for px in data.as_chunks_mut::<3>().0 {
+                *px = val;
             }
         }
         Self { w, h, data }
@@ -242,7 +242,7 @@ impl RgbImg {
                     *dst = px[c];
                 });
         } else {
-            for (dst, px) in out.iter_mut().zip(self.data.chunks_exact(3)) {
+            for (dst, px) in out.iter_mut().zip(self.data.as_chunks::<3>().0) {
                 *dst = px[c];
             }
         }
@@ -267,7 +267,7 @@ impl RgbImg {
                     px[2] = b.data[i];
                 });
         } else {
-            for (i, px) in data.chunks_exact_mut(3).enumerate() {
+            for (i, px) in data.as_chunks_mut::<3>().0.iter_mut().enumerate() {
                 px[0] = r.data[i];
                 px[1] = g.data[i];
                 px[2] = b.data[i];
@@ -302,9 +302,9 @@ pub fn rng_for(seed: i64, stage: &str) -> ChaCha8Rng {
     }
     let mut state = s ^ h.rotate_left(17) ^ 0x517c_c1b7_2722_0a95;
     let mut key = [0u8; 32];
-    for chunk in key.chunks_exact_mut(8) {
+    for chunk in key.as_chunks_mut::<8>().0 {
         state = splitmix64(state ^ s.wrapping_mul(0x9E37_79B9_7F4A_7C15));
-        chunk.copy_from_slice(&state.to_le_bytes());
+        *chunk = state.to_le_bytes();
     }
     ChaCha8Rng::from_seed(key)
 }
@@ -2445,8 +2445,11 @@ pub fn resize_rgb_lanczos(img: &RgbImg, nw: usize, nh: usize) -> RgbImg {
             .enumerate()
             .for_each(|(y, dst_row)| {
                 let src_row = &img.data[y * src_stride..(y + 1) * src_stride];
-                for (dst_px, &(xmin, off, cnt)) in
-                    dst_row.chunks_exact_mut(3).zip(tx.entries.iter())
+                for (dst_px, &(xmin, off, cnt)) in dst_row
+                    .as_chunks_mut::<3>()
+                    .0
+                    .iter_mut()
+                    .zip(tx.entries.iter())
                 {
                     let ws = &tx.weights[off..off + cnt];
                     let mut r = 0.0f32;
@@ -3002,7 +3005,7 @@ pub fn draw_polygon_fill(img: &mut GrayImg, pts: &[(f32, f32)], val: f32) {
         }
         xs.sort_by(|a, b| a.total_cmp(b));
         let row = (py as usize) * w;
-        for pair in xs.chunks_exact(2) {
+        for pair in xs.as_chunks::<2>().0 {
             let xa = pair[0];
             let xb = pair[1];
             if xb <= xa || xb < 0.0 || xa >= w as f32 {
@@ -3099,7 +3102,7 @@ pub fn load_rgba_image(path: &Path) -> Result<(RgbImg, GrayImg)> {
             let raw = buf.into_raw();
             let mut rgb = Vec::with_capacity(w * h * 3);
             let mut alpha = Vec::with_capacity(w * h);
-            for px in raw.chunks_exact(4) {
+            for px in raw.as_chunks::<4>().0 {
                 rgb.push(px[0] as f32 / 65535.0);
                 rgb.push(px[1] as f32 / 65535.0);
                 rgb.push(px[2] as f32 / 65535.0);
@@ -3114,7 +3117,7 @@ pub fn load_rgba_image(path: &Path) -> Result<(RgbImg, GrayImg)> {
             let raw = rgba.into_raw();
             let mut rgb = Vec::with_capacity(w * h * 3);
             let mut alpha = Vec::with_capacity(w * h);
-            for px in raw.chunks_exact(4) {
+            for px in raw.as_chunks::<4>().0 {
                 rgb.push(px[0] as f32 / 255.0);
                 rgb.push(px[1] as f32 / 255.0);
                 rgb.push(px[2] as f32 / 255.0);
@@ -3160,7 +3163,7 @@ fn dynamic_to_rgb(dyn_img: &DynamicImage) -> RgbImg {
             let w = buf.width() as usize;
             let h = buf.height() as usize;
             let mut data = Vec::with_capacity(w * h * 3);
-            for px in buf.as_raw().chunks_exact(4) {
+            for px in buf.as_raw().as_chunks::<4>().0 {
                 data.push(px[0] as f32 / 65535.0);
                 data.push(px[1] as f32 / 65535.0);
                 data.push(px[2] as f32 / 65535.0);
@@ -3237,7 +3240,7 @@ pub fn save_rgb_image(path: &Path, img: &RgbImg, quality: u8) -> Result<()> {
             luma.par_chunks_mut(4096)
                 .zip(u8_rgb.par_chunks(4096 * 3))
                 .for_each(|(dst, src)| {
-                    for (d, px) in dst.iter_mut().zip(src.chunks_exact(3)) {
+                    for (d, px) in dst.iter_mut().zip(src.as_chunks::<3>().0) {
                         *d = px[0];
                     }
                 });
@@ -3258,7 +3261,7 @@ pub fn save_rgb_image(path: &Path, img: &RgbImg, quality: u8) -> Result<()> {
         luma.par_chunks_mut(4096)
             .zip(u8_rgb.par_chunks(4096 * 3))
             .for_each(|(dst, src)| {
-                for (d, px) in dst.iter_mut().zip(src.chunks_exact(3)) {
+                for (d, px) in dst.iter_mut().zip(src.as_chunks::<3>().0) {
                     *d = px[0];
                 }
             });
@@ -3295,7 +3298,7 @@ pub fn jpeg_roundtrip(img: &RgbImg, quality: u8, grey: bool) -> RgbImg {
             luma.par_chunks_mut(4096)
                 .zip(img.data.par_chunks(4096 * 3))
                 .for_each(|(dst, src)| {
-                    for (d, px) in dst.iter_mut().zip(src.chunks_exact(3)) {
+                    for (d, px) in dst.iter_mut().zip(src.as_chunks::<3>().0) {
                         let avg = (f32_to_u8(px[0]) as f32
                             + f32_to_u8(px[1]) as f32
                             + f32_to_u8(px[2]) as f32)
@@ -3343,8 +3346,8 @@ pub fn load_f32_gray(path: &Path, w: usize, h: usize) -> Result<GrayImg> {
         );
     }
     let mut data = Vec::with_capacity(w * h);
-    for chunk in bytes.chunks_exact(4) {
-        data.push(f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
+    for chunk in bytes.as_chunks::<4>().0 {
+        data.push(f32::from_le_bytes(*chunk));
     }
     Ok(GrayImg { w, h, data })
 }
@@ -3448,8 +3451,8 @@ fn parse_npy(bytes: &[u8]) -> Result<NpyArray> {
                 bail!("truncated <f4 NPY payload");
             }
             let mut out = Vec::with_capacity(elem_count);
-            for c in payload[..elem_count * 4].chunks_exact(4) {
-                out.push(f32::from_le_bytes([c[0], c[1], c[2], c[3]]));
+            for c in payload[..elem_count * 4].as_chunks::<4>().0 {
+                out.push(f32::from_le_bytes(*c));
             }
             NpyData::F32(out)
         }
@@ -3458,8 +3461,8 @@ fn parse_npy(bytes: &[u8]) -> Result<NpyArray> {
                 bail!("truncated >f4 NPY payload");
             }
             let mut out = Vec::with_capacity(elem_count);
-            for c in payload[..elem_count * 4].chunks_exact(4) {
-                out.push(f32::from_be_bytes([c[0], c[1], c[2], c[3]]));
+            for c in payload[..elem_count * 4].as_chunks::<4>().0 {
+                out.push(f32::from_be_bytes(*c));
             }
             NpyData::F32(out)
         }
@@ -3468,10 +3471,8 @@ fn parse_npy(bytes: &[u8]) -> Result<NpyArray> {
                 bail!("truncated <f8 NPY payload");
             }
             let mut out = Vec::with_capacity(elem_count);
-            for c in payload[..elem_count * 8].chunks_exact(8) {
-                out.push(f64::from_le_bytes([
-                    c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7],
-                ]));
+            for c in payload[..elem_count * 8].as_chunks::<8>().0 {
+                out.push(f64::from_le_bytes(*c));
             }
             NpyData::F64(out)
         }
@@ -3480,10 +3481,8 @@ fn parse_npy(bytes: &[u8]) -> Result<NpyArray> {
                 bail!("truncated >f8 NPY payload");
             }
             let mut out = Vec::with_capacity(elem_count);
-            for c in payload[..elem_count * 8].chunks_exact(8) {
-                out.push(f64::from_be_bytes([
-                    c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7],
-                ]));
+            for c in payload[..elem_count * 8].as_chunks::<8>().0 {
+                out.push(f64::from_be_bytes(*c));
             }
             NpyData::F64(out)
         }
@@ -3587,7 +3586,7 @@ pub fn load_npz_bank(path: &Path) -> Result<TextureBank> {
         // Subtract per-patch channel mean
         if npix > 0.0 {
             let (mut sr, mut sg, mut sb) = (0.0_f64, 0.0_f64, 0.0_f64);
-            for px in data.chunks_exact(3) {
+            for px in data.as_chunks::<3>().0 {
                 sr += px[0] as f64;
                 sg += px[1] as f64;
                 sb += px[2] as f64;
@@ -3595,7 +3594,7 @@ pub fn load_npz_bank(path: &Path) -> Result<TextureBank> {
             let mr = (sr / npix) as f32;
             let mg = (sg / npix) as f32;
             let mb = (sb / npix) as f32;
-            for px in data.chunks_exact_mut(3) {
+            for px in data.as_chunks_mut::<3>().0 {
                 px[0] -= mr;
                 px[1] -= mg;
                 px[2] -= mb;

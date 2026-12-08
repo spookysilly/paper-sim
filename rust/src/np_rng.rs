@@ -99,7 +99,9 @@ impl SeedSequence {
     /// Generate `n_words` 64-bit state words, matching `SeedSequence.generate_state(n_words, dtype=np.uint64)`.
     pub fn generate_state_u64(&self, n_words: usize) -> Vec<u64> {
         let u32s = self.generate_state_u32(n_words * 2);
-        u32s.chunks_exact(2)
+        u32s.as_chunks::<2>()
+            .0
+            .iter()
             .map(|c| (c[0] as u64) | ((c[1] as u64) << 32))
             .collect()
     }

@@ -513,7 +513,7 @@ fn exec_separate(state: &mut SheetState, step: &SeparateStep, seed: i64) {
                 })
                 .collect();
             let covs = riso::separate_drums(src, &riso_drums);
-            for (d, cov) in drums.iter().zip(covs.into_iter()) {
+            for (d, cov) in drums.iter().zip(covs) {
                 state.plates.push(Plate {
                     name: d.name.clone(),
                     color: d.color,

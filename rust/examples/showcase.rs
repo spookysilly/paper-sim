@@ -1152,7 +1152,7 @@ fn generate_source_poster(repo_root: &Path, out_path: &Path, seed: u64) -> Resul
         .ok_or_else(|| anyhow!("failed to allocate {}x{} poster pixmap", POSTER_W, POSTER_H))?;
     {
         let dst = pixmap.data_mut();
-        for (i, rgb) in canvas.data.chunks_exact(3).enumerate() {
+        for (i, rgb) in canvas.data.as_chunks::<3>().0.iter().enumerate() {
             let base = i * 4;
             dst[base] = (rgb[0].clamp(0.0, 1.0) * 255.0).round() as u8;
             dst[base + 1] = (rgb[1].clamp(0.0, 1.0) * 255.0).round() as u8;
@@ -1701,7 +1701,7 @@ fn generate_source_poster(repo_root: &Path, out_path: &Path, seed: u64) -> Resul
     // Save PNG via `image::RgbImage` and return RgbImg for loupe extraction
     let mut rgb_u8 = vec![0u8; POSTER_W * POSTER_H * 3];
     let mut rgb_f32 = vec![0.0_f32; POSTER_W * POSTER_H * 3];
-    for (i, px) in pixmap.data().chunks_exact(4).enumerate() {
+    for (i, px) in pixmap.data().as_chunks::<4>().0.iter().enumerate() {
         let base = i * 3;
         rgb_u8[base] = px[0];
         rgb_u8[base + 1] = px[1];

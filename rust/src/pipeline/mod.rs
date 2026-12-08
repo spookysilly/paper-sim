@@ -1205,7 +1205,9 @@ steps:
 
         let max_chroma = out
             .data
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .map(|px| px[0].max(px[1]).max(px[2]) - px[0].min(px[1]).min(px[2]))
             .fold(0.0f32, f32::max);
         assert_eq!(
