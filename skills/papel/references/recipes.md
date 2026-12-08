@@ -24,7 +24,7 @@ for p in riso-pink-blue letterpress-broadside cmyk-offset-vintage; do
 done
 ```
 
-2. **Export** the winning baseline to inspect its canonical `steps:` YAML (never ship an uncustomized preset whose baked-in ink colors fight the artwork):
+2. **Export** the winning baseline to inspect its canonical `steps:` YAML and match the drum/ink colors to your artwork:
 
 ```sh
 papel presets export-recipe riso-pink-blue > base.yaml

@@ -1,82 +1,79 @@
 ---
 name: papel
 description: >-
-  Render physical print simulations with the `papel` CLI—defaulting to the
-  fitted 1960s spot-plate press (`--inks`, `--paper`, `--kd`) for vintage
-  ink-on-paper, plus specialty process presets and composable primitives (paper
-  stock, halftones, dithering, Risograph drums, letterpress deboss, photocopy
-  generations, scanner optics). Use whenever designing or rendering printed
-  posters, ads, bills, labels, zines, sleeves, or physical print treatments.
+  Physical print simulation CLI for posters, ads, bills, labels, zines, and
+  editorial layouts. Use when preparing artwork and rendering vintage paper
+  stock, spot-ink separations, halftones, Risograph drums, letterpress deboss,
+  photocopy passes, or thermal dithering with `papel`.
 ---
 
 # papel
 
-Run `papel` from PATH (or `./rust/target/release/papel` inside the repo). Build once if missing:
+Physical print simulator CLI (`papel`, or `./rust/target/release/papel` inside this repo).
 
 ```sh
-cargo build --release --manifest-path rust/Cargo.toml
-papel fonts check || papel fonts fetch
+cargo build --release --manifest-path rust/Cargo.toml   # build once if missing
+papel fonts check || papel fonts fetch                   # fetch bundled fonts
 ```
 
-## Non-Negotiable Craft Rules
+## Workflows
 
-1. **Real period references on disk (`refs/`) first.** Model composition, proportions, lettering, and palette on a specific real piece; note layout, stock, ink count, and screening in `refs/notes.md`. Never invent complex objects, maps, or illustrations from memory.
-2. **Flat 1–4 exact spot inks on `#fff` bare paper.** Design crisp, high-contrast flat RGB plates with no CSS gradients, drop shadows, CSS noise, or fake paper tints. Let `papel` supply paper stock, ink texture, bleed, and scan optics.
-3. **Use the 4-knob Fitted Spot-Plate Press by default.** Never hand-write 60-line primitive recipes to replicate normal vintage ink-on-paper. Check the `ink_coverage` JSON field (and stderr warnings) so no plate silently drops.
-4. **Visual QA at both thumbnail (~300px) and 1:1 crop before handoff.** Verify silhouette and hierarchy at small size, and inspect ink grain, pinholes, registration, and edge softness at 1:1.
+Choose the artwork workflow that fits the project (or confirm with the user):
 
-## Default Fast Path: Fitted 1960s Spot-Plate Press
+- **HTML / SVG:** Author flat-color layouts (1–4 exact RGB colors on `#ffffff` bare paper) at full print resolution (e.g. `1800x2550` at 300 DPI) and screenshot to PNG.
+- **Image model:** Generate pictorial illustrations on a pure `#ffffff` background in 1–3 flat colors so plates separate cleanly on press.
+- **Hybrid (image model + HTML/SVG):** Generate the illustration on `#ffffff`, snap near-white background pixels (`RGB > 245`) to `#ffffff`, sample its dominant ink hexes, composite it into a 300-DPI HTML/CSS layout with crisp typography and logos, and print the combined PNG through `papel`.
 
-For vintage posters, ads, bills, labels, and Swiss/Constructivist/mid-century graphics, render directly through the 4-knob fitted press:
+Gather period references in `refs/` (recording layout, stock, ink count, and screening in `refs/notes.md`), then inspect finished renders at both thumbnail size (~300px) and 1:1 crop.
+
+## Printing Artwork
+
+### Spot-Plate Press (Default)
+
+Render clean flat-color artwork through a calibrated 1960s publication press using four flags:
 
 ```sh
 papel render --preset literary-weekly-1960-bw \
   --artwork poster.png \
   --inks '{"K":"#000000","R":"#c83228"}' \
-  --paper '#e8dcbd' --kd 1.6 --seed 7
+  --paper '#e8dcbd' --kd 1.6 --seed 7 --json -
 ```
 
-- **`--inks`** accepts JSON hex maps, shorthand (`--inks K=#000000,R=#c83228`), or JSON RGB arrays (`'{"K":[0,0,0],"R":[200,50,40]}'`). Supports **1–5 inks** (`K` + up to 4 spot inks), unmixes via exact pseudoinverse, routes `K` through fitted solid/type ink physics and spot inks to press plates, and warns to stderr if any ink has `< 0.05%` coverage.
-- **`--paper`** overrides the stock tint (`#hex`) while keeping calibrated paper fibres, grain, show-through, and scan optics.
-- **`--kd`** (black density multiplier) matches K laydown to the artwork's black mass:
-  - `1.0` — fine type & rules
-  - `1.2–1.6` — mixed type & solids
-  - `1.6–1.8` — heavy display
-  - `2.0–2.4` — huge black masses
-- **`--seed N`** locks fibres, grain, pinholes, and registration for byte-identical reruns.
+- **`--inks`**: 1–5 inks (`K` plus up to 4 spot inks) as JSON hexes (`'{"K":"#000000","R":"#c83228"}'`), shorthand (`K=#000000,R=#c83228`), or RGB arrays (`'{"K":[0,0,0],"R":[200,50,40]}'`). Unmixes plates automatically and reports per-plate `ink_coverage` in JSON output.
+- **`--paper`**: Paper stock tint (`#hex`).
+- **`--kd`**: Black ink density (`1.0` fine type & rules, `1.2–1.6` mixed type & solids, `1.6–1.8` heavy display, `2.0–2.4` large black fills).
+- **`--seed`**: Deterministic seed for fibres, grain, pinholes, and registration.
 
 ### Fitted Publication Presets
 
-| Preset | Stock & Ink Character |
+| Preset | Stock & Character |
 |---|---|
-| `literary-weekly-1960-bw` | **Default** — smooth uncoated 1960s magazine stock, crisp type + fine solid mottle & pinholes |
-| `science-mechanics-1960-backpage` | Heavier pulp magazine stock, coarser ink |
-| `mail-order-catalog-1963` | Thin catalog stock, high show-through |
-| `newspaper-1961` | Rough newsprint, heavier bleed & grain |
+| `literary-weekly-1960-bw` | Smooth uncoated 1960s stock, crisp type, fine solid mottle & pinholes |
+| `science-mechanics-1960-backpage` | Heavier groundwood pulp stock, coarser ink |
+| `mail-order-catalog-1963` | Thin catalogue stock, pronounced show-through |
+| `newspaper-1961` | Rough newsprint, heavier ink bleed & grain |
 
-## Specialty Process Presets & Optional Primitive Remix
+### Process Presets & Composable Primitives
 
-Only reach for specialty process presets (`riso-pink-blue`, `riso-3c-zine`, `cmyk-offset-vintage`, `cmyk-comic-1964`, `letterpress-broadside`, `xerox-zine-1982`, `thermal-receipt`) or `papel presets export-recipe <preset>` → `--recipe -` when the piece specifically calls for Risograph grain, Ben-Day halftones, photocopy crush, letterpress deboss, thermal dither, or multi-pass `flatten` stacks.
+Use specialty process presets directly, or export a preset to YAML and customize its ink colors, screening, transfers, and sheet effects via stdin (`--recipe -`):
 
-Never ship an uncustomized specialty preset whose baked-in ink colors fight the artwork, and never hand-write 60-line primitive recipes for normal vintage ink-on-paper.
+| Preset | Process |
+|---|---|
+| `riso-pink-blue`, `riso-3c-zine` | Multi-drum Risograph soy ink & grain |
+| `cmyk-offset-vintage`, `cmyk-comic-1964` | 4-color offset / Ben-Day CMYK halftones |
+| `letterpress-broadside` | Deep platen deboss, woodgrain & squash halo |
+| `xerox-zine-1982` | Multi-generation photocopy toner crush |
+| `thermal-receipt` | 203 DPI Atkinson-dithered thermal receipt |
 
 ```sh
-papel presets list --json
-papel presets export-recipe <name> > base.yaml
-papel primitives --json
+papel presets list --json               # list all presets
+papel presets export-recipe <name>      # export a preset to editable YAML
+papel primitives --json                 # inspect all composable pipeline stages & params
 ```
 
-## Optional: Hybrid Raster / Generated Illustrations
+## Runs Store
 
-Pure HTML/SVG vector vs. incorporating generated illustrations or photos is always the user's choice—**do not switch to image generation unasked.** If the user asks for a hybrid workflow (e.g., an illustrated car, portrait, or scene paired with crisp poster typography):
-
-1. **Generate only the artwork:** prompt for a pure `#ffffff` background, 1–3 flat spot inks with hard edges, **no text or logos**, and **no fake paper texture or aging**.
-2. **Clean & color-match before compositing:** snap near-white background halos (`RGB > 245`) to exact `#ffffff` (avoids a faint rectangular box on paper) and sample the illustration's exact dominant ink hexes so your HTML typography and `--inks` match seamlessly.
-3. **Unify on press:** composite the illustration with 300-DPI HTML/CSS type and brand logos on `#ffffff`, then run the full sheet through `papel render` (`--preset literary-weekly-1960-bw --inks ...` for spot-plate prints, or `cmyk-comic-1964` / `cmyk-offset-vintage` for halftoned illustrations).
-
-## Managed Runs Store
-
-Omit `-o` so `papel` allocates a collision-free bundle in `~/.local/share/papel/runs` (override with `--runs-dir` or `$PAPEL_RUNS_DIR`), and read back exact paths instead of overwriting `out.jpg`:
+Omit `-o` to store each render in a unique bundle under `~/.local/share/papel/runs` (override with `--runs-dir` or `$PAPEL_RUNS_DIR`):
 
 ```sh
 papel runs latest --session s1 --json
@@ -85,10 +82,8 @@ papel runs show <run-id-prefix> --json
 papel runs clean --keep 30
 ```
 
-Pass `--json -` on `render` or `sweep` to stream result JSON (including `ink_coverage` when `--inks` is used) to stdout. Same inputs + `--seed N` are byte-identical.
+## References
 
-## On-Demand References
-
-- Specialty multi-stage recipes, per-plate `screen`/`transfer` filters, `flatten` chains, and `--set` aliases → [references/recipes.md](references/recipes.md)
-- YAML ad specs (`--spec`), calibrated 1960s publications, `papel sweep`, and `papel score` → [references/specs.md](references/specs.md)
-- Interactive gallery & live slider UI → `cargo +1.99.1 run --release --manifest-path studio/Cargo.toml` (`--screenshot out.png` for headless capture)
+- Composable multi-stage recipes, `flatten` chains, and `--set` aliases → [references/recipes.md](references/recipes.md)
+- YAML ad specs (`--spec`), `papel sweep`, and `papel score` → [references/specs.md](references/specs.md)
+- Interactive gallery & live controls (`papel-studio`) → `cargo +1.99.1 run --release --manifest-path studio/Cargo.toml`
