@@ -66,6 +66,14 @@ papel presets export-recipe <name> > base.yaml
 papel primitives --json
 ```
 
+## Optional: Hybrid Raster / Generated Illustrations
+
+Pure HTML/SVG vector vs. incorporating generated illustrations or photos is always the user's choice—**do not switch to image generation unasked.** If the user asks for a hybrid workflow (e.g., an illustrated car, portrait, or scene paired with crisp poster typography):
+
+1. **Generate only the artwork:** prompt for a pure `#ffffff` background, 1–3 flat spot inks with hard edges, **no text or logos**, and **no fake paper texture or aging**.
+2. **Clean & color-match before compositing:** snap near-white background halos (`RGB > 245`) to exact `#ffffff` (avoids a faint rectangular box on paper) and sample the illustration's exact dominant ink hexes so your HTML typography and `--inks` match seamlessly.
+3. **Unify on press:** composite the illustration with 300-DPI HTML/CSS type and brand logos on `#ffffff`, then run the full sheet through `papel render` (`--preset literary-weekly-1960-bw --inks ...` for spot-plate prints, or `cmyk-comic-1964` / `cmyk-offset-vintage` for halftoned illustrations).
+
 ## Managed Runs Store
 
 Omit `-o` so `papel` allocates a collision-free bundle in `~/.local/share/papel/runs` (override with `--runs-dir` or `$PAPEL_RUNS_DIR`), and read back exact paths instead of overwriting `out.jpg`:
