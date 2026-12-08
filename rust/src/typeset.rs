@@ -7431,9 +7431,22 @@ mod tests {
         assert!(schola.cap_height_ratio > 0.5);
         let jost_bold = ResolvedFont::load("Jost", 700, false).expect("load Jost 700");
         assert!(jost_bold.face().is_ok());
+
+        let archivo_def = find_face_def("Archivo Gothic").expect("Archivo Gothic FaceDef");
+        assert_eq!(archivo_def.default_wdth, Some(88.0));
+        let archivo_cached = fonts_cache_dirs().iter().any(|dir| {
+            read_font_bytes_cached(&dir.join(archivo_def.repo_dir).join(archivo_def.regular))
+                .is_some()
+        });
         let archivo_gothic =
             ResolvedFont::load("Archivo Gothic", 780, false).expect("load Archivo Gothic");
-        assert_eq!(archivo_gothic.wdth, Some(88.0));
+        assert!(archivo_gothic.face().is_ok());
+        if archivo_cached {
+            assert_eq!(archivo_gothic.wdth, Some(88.0));
+        } else {
+            assert_eq!(archivo_gothic.wdth, None);
+        }
+
         let fallback =
             ResolvedFont::load("Nonexistent Vintage Font XYZ", 400, false).expect("fallback font");
         assert!(fallback.face().is_ok());
