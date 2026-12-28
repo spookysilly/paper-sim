@@ -1,0 +1,282 @@
+namespace papel_live
+
+// ============================================================================
+// Blood FFI Bridge to Metal Real-Time Physical Print Post-Pass + `papel` Baker
+// ============================================================================
+
+@repr(C)
+@derive(Copy)
+pub struct PressUniforms {
+    pub mode: u32 = 1u32
+    pub split_x: f32 = 0.0f32
+    pub lpi: f32 = 72.0f32
+    pub dot_gain: f32 = 0.22f32
+    pub misreg_px: f32 = 1.8f32
+    pub deboss: f32 = 0.85f32
+    pub light_angle_rad: f32 = 2.3561945f32 // 135 deg
+    pub grain: f32 = 0.45f32
+    pub contrast: f32 = 0.55f32
+    pub speckle: f32 = 0.45f32
+    pub paper_strength: f32 = 1.0f32
+    pub vignette: f32 = 0.22f32
+    pub ink1_r: f32 = 0.09f32
+    pub ink1_g: f32 = 0.085f32
+    pub ink1_b: f32 = 0.085f32
+    pub ink2_r: f32 = 0.78f32
+    pub ink2_g: f32 = 0.16f32
+    pub ink2_b: f32 = 0.12f32
+    pub dpi: f32 = 300.0f32
+    pub time_s: f32 = 0.0f32
+    pub scale: f32 = 2.0f32
+    pub tex_w: u32 = 0u32
+    pub tex_h: u32 = 0u32
+    pub pad0: f32 = 0.0f32
+}
+
+pub extern service PapelMetalPress {
+    fn attach(host: u64) -> u64 = "papel_press_attach"
+    fn detach(host: u64, handle: u64) = "papel_press_detach"
+    fn set_uniforms(handle: u64, u: PressUniforms) = "papel_press_set_uniforms"
+    fn upload_paper(handle: u64, rgba: [u8], w: u32, h: u32) -> u64 = "papel_press_upload_paper"
+    fn upload_grain(handle: u64, rgba: [u8], w: u32, h: u32) -> u64 = "papel_press_upload_grain"
+}
+
+@derive(Copy, Eq)
+pub enum PressMode {
+    Digital,
+    Letterpress,
+    Risograph,
+    CmykComic,
+    Xerox1982,
+    Thermal,
+}
+
+pub fn PressMode.id(m: PressMode) -> u32 {
+    match m {
+        .Digital => 0u32
+        .Letterpress => 1u32
+        .Risograph => 2u32
+        .CmykComic => 3u32
+        .Xerox1982 => 4u32
+        .Thermal => 5u32
+    }
+}
+
+pub fn PressMode.label(m: PressMode) -> str {
+    match m {
+        .Digital => "Digital Off"
+        .Letterpress => "Letterpress"
+        .Risograph => "Risograph"
+        .CmykComic => "CMYK Comic"
+        .Xerox1982 => "Xerox 1982"
+        .Thermal => "Thermal"
+    }
+}
+
+pub fn PressMode.preset_name(m: PressMode) -> str {
+    match m {
+        .Digital => "letterpress-broadside"
+        .Letterpress => "letterpress-broadside"
+        .Risograph => "riso-pink-blue"
+        .CmykComic => "cmyk-comic-1964"
+        .Xerox1982 => "xerox-zine-1982"
+        .Thermal => "thermal-receipt"
+    }
+}
+
+pub fn PressMode.default_uniforms(m: PressMode) -> PressUniforms {
+    match m {
+        .Digital => PressUniforms { mode: 0u32 }
+        .Letterpress => PressUniforms {
+            mode: 1u32,
+            lpi: 95.0f32,
+            dot_gain: 0.14f32,
+            misreg_px: 0.0f32,
+            deboss: 1.05f32,
+            light_angle_rad: 135.0f32 * 0.0174532925f32,
+            grain: 0.44f32,
+            contrast: 0.40f32,
+            speckle: 0.10f32,
+            paper_strength: 1.12f32,
+            vignette: 0.24f32,
+            ink1_r: 0.065f32, ink1_g: 0.060f32, ink1_b: 0.062f32,   // Lampblack
+            ink2_r: 0.78f32,  ink2_g: 0.14f32,  ink2_b: 0.10f32,    // Vermilion
+            dpi: 300.0f32,
+        }
+        .Risograph => PressUniforms {
+            mode: 2u32,
+            lpi: 72.0f32,
+            dot_gain: 0.20f32,
+            misreg_px: 2.0f32,
+            deboss: 0.0f32,
+            light_angle_rad: 135.0f32 * 0.0174532925f32,
+            grain: 0.50f32,
+            contrast: 0.45f32,
+            speckle: 0.15f32,
+            paper_strength: 1.08f32,
+            vignette: 0.18f32,
+            ink1_r: 0.10f32,  ink1_g: 0.21f32, ink1_b: 0.54f32,   // Federal Blue
+            ink2_r: 0.98f32,  ink2_g: 0.22f32, ink2_b: 0.46f32,   // Fluorescent Pink
+            dpi: 300.0f32,
+        }
+        .CmykComic => PressUniforms {
+            mode: 3u32,
+            lpi: 50.0f32,
+            dot_gain: 0.22f32,
+            misreg_px: 1.65f32,
+            deboss: 0.0f32,
+            light_angle_rad: 135.0f32 * 0.0174532925f32,
+            grain: 0.42f32,
+            contrast: 0.45f32,
+            speckle: 0.10f32,
+            paper_strength: 1.12f32,
+            vignette: 0.26f32,
+            ink1_r: 0.09f32,  ink1_g: 0.085f32, ink1_b: 0.08f32,
+            ink2_r: 0.86f32,  ink2_g: 0.14f32,  ink2_b: 0.44f32,
+            dpi: 320.0f32,
+        }
+        .Xerox1982 => PressUniforms {
+            mode: 4u32,
+            lpi: 65.0f32,
+            dot_gain: 0.28f32,
+            misreg_px: 0.0f32,
+            deboss: 0.0f32,
+            light_angle_rad: 135.0f32 * 0.0174532925f32,
+            grain: 0.58f32,
+            contrast: 0.65f32,
+            speckle: 0.55f32,
+            paper_strength: 1.00f32,
+            vignette: 0.45f32,
+            ink1_r: 0.06f32,  ink1_g: 0.06f32,  ink1_b: 0.07f32,  // Carbon toner
+            ink2_r: 0.06f32,  ink2_g: 0.06f32,  ink2_b: 0.07f32,
+            dpi: 300.0f32,
+        }
+        .Thermal => PressUniforms {
+            mode: 5u32,
+            lpi: 80.0f32,
+            dot_gain: 0.15f32,
+            misreg_px: 0.0f32,
+            deboss: 0.0f32,
+            light_angle_rad: 135.0f32 * 0.0174532925f32,
+            grain: 0.48f32,
+            contrast: 0.52f32,
+            speckle: 0.35f32,
+            paper_strength: 1.00f32,
+            vignette: 0.12f32,
+            ink1_r: 0.11f32,  ink1_g: 0.12f32,  ink1_b: 0.15f32,  // Thermal leuco slate
+            ink2_r: 0.11f32,  ink2_g: 0.12f32,  ink2_b: 0.15f32,
+            dpi: 203.0f32,
+        }
+    }
+}
+
+/// Synthesize a real physical paper sheet using `papel.render_paper` (~12 ms!)
+/// and convert to sRGB RGBA8 ready for Metal `RGBA8Unorm_sRGB` upload.
+@overflow(wrap)
+pub fn bake_paper_rgba(mode: PressMode, w: u64, h: u64, seed: i64) -> Vec<u8> needs { std.sys.Env, std.sys.Fs, std.tasks.Tasks } {
+    let preset_name = mode.preset_name()
+    let params = try { papel.load_preset(preset_name)? } catch { _ => papel.PressParams.default() }
+    let ppmm = params.page.dpi / 25.4f32
+    let paper_out = papel.render_paper(h, w, ppmm, params.paper, seed, .None, false, false)
+    let srgb = papel.linear_to_srgb_img(paper_out.img_lin)
+    let n = w * h
+    let rgba = Vec.filled<u8>(n * 4u64, 255u8)
+    let src: [f32] = srgb.data.view_of()
+    for i in 0..n {
+        let j = i * 3u64
+        let o = i * 4u64
+        rgba[o] = f32_u8(src[j])
+        rgba[o + 1u64] = f32_u8(src[j + 1u64])
+        rgba[o + 2u64] = f32_u8(src[j + 2u64])
+        rgba[o + 3u64] = 255u8
+    }
+    rgba
+}
+
+/// Synthesize a 256x256 tileable 4-channel physical noise texture via `papel.smooth_noise`
+/// (R=fine grain, G=medium tooth, B=micro fibers, A=coarse mottle).
+@overflow(wrap)
+pub fn bake_tileable_grain_rgba(size: u64, seed: i64) -> Vec<u8> needs { std.tasks.Tasks } {
+    let rng = papel.rng_for(seed, "live_grain")
+    let n0 = papel.smooth_noise(size, size, 0.75f32, 1.0f32, 1.0f32, mut rng)
+    let n1 = papel.smooth_noise(size, size, 2.2f32, 1.0f32, 1.0f32, mut rng)
+    let n2 = papel.smooth_noise(size, size, 1.1f32, 0.45f32, 3.2f32, mut rng)
+    let n3 = papel.smooth_noise(size, size, 8.5f32, 1.0f32, 1.0f32, mut rng)
+    let n = size * size
+    let rgba = Vec.filled<u8>(n * 4u64, 128u8)
+    for i in 0..n {
+        let o = i * 4u64
+        rgba[o] = norm_u8(n0.data[i])
+        rgba[o + 1u64] = norm_u8(n1.data[i])
+        rgba[o + 2u64] = norm_u8(n2.data[i])
+        rgba[o + 3u64] = norm_u8(n3.data[i])
+    }
+    rgba
+}
+
+@inline
+priv fn f32_u8(v: f32) -> u8 {
+    let c = if v < 0.0f32 { 0.0f32 } else if v > 1.0f32 { 1.0f32 } else { v }
+    (c * 255.0f32 + 0.5f32).to_u8()
+}
+
+@inline
+priv fn norm_u8(z: f32) -> u8 {
+    // Map N(0,1) roughly [-2.5..+2.5] -> [0..255]
+    let t = (z * 0.22f32) + 0.5f32
+    f32_u8(t)
+}
+
+/// Write an RGBA8 pixel buffer as an exact 4-channel PNG file (preserving alpha).
+pub fn write_rgba_png(path: str, w: u64, h: u64, move rgba: Vec<u8>) -> bool needs { std.sys.Fs } {
+    let im = image.Image { w: w.to_u32(), h: h.to_u32(), pixels: move rgba }
+    let encoded = try { image.png_encode(im)? } catch { _ => return false }
+    try { std.sys.Fs.write(path, encoded)? } catch { _ => return false }
+    true
+}
+
+/// Export all 5 portrait physical paper sheets (768x1280) + 256x256 4-channel tileable grain PNG
+/// synthesized by pure Blood `papel` into `out_dir` for the real-time WebGL2 mobile web app.
+pub fn export_web_assets(out_dir: str, seed: i64) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
+    let pw: u64 = 768u64
+    let ph: u64 = 1280u64
+    let gs: u64 = 256u64
+    try { std.sys.Fs.make_dir_all(out_dir)? } catch { _ => () }
+
+    let items: Vec<(PressMode, str)> = [
+        (.Letterpress, "paper_letterpress.png"),
+        (.Risograph, "paper_riso.png"),
+        (.CmykComic, "paper_cmyk.png"),
+        (.Xerox1982, "paper_xerox.png"),
+        (.Thermal, "paper_thermal.png"),
+    ]
+    for pair in items {
+        let (mode, fname) = pair
+        let t0 = std.perf.now_ns()
+        let rgba = bake_paper_rgba(mode, pw, ph, seed)
+        let full = "$out_dir/$fname"
+        if !write_rgba_png(full, pw, ph, move rgba) {
+            let emsg = std.bytes.of_str("Failed to write $full\n")
+            try { std.sys.Stdio.write_err_bytes(emsg)? } catch { _ => () }
+            return 1u8
+        }
+        let ms = papel.elapsed_ms(t0)
+        let ms10 = (ms * 10.0 + 0.5).floor().to_u64()
+        let msg = std.bytes.of_str("Exported $full (${pw}x${ph}, ${ms10 / 10u64}.${ms10 % 10u64} ms)\n")
+        try { std.sys.Stdio.write_out(msg)? } catch { _ => () }
+    }
+
+    let tg = std.perf.now_ns()
+    let grain = bake_tileable_grain_rgba(gs, seed)
+    let gpath = "$out_dir/grain.png"
+    if !write_rgba_png(gpath, gs, gs, move grain) {
+        let emsg = std.bytes.of_str("Failed to write $gpath\n")
+        try { std.sys.Stdio.write_err_bytes(emsg)? } catch { _ => () }
+        return 1u8
+    }
+    let gms = papel.elapsed_ms(tg)
+    let gms10 = (gms * 10.0 + 0.5).floor().to_u64()
+    let gmsg = std.bytes.of_str("Exported $gpath (${gs}x${gs} RGBA, ${gms10 / 10u64}.${gms10 % 10u64} ms)\n")
+    try { std.sys.Stdio.write_out(gmsg)? } catch { _ => () }
+    0u8
+}

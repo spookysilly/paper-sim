@@ -17,3 +17,6 @@ fonts/
 
 # Leftover local virtualenvs (if any)
 .venv/
+
+# Wrangler local cache
+.wrangler/

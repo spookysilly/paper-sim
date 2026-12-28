@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
+  <meta name="color-scheme" content="light" />
+  <meta name="theme-color" content="#eee7d5" id="metaThemeColor" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="Papel" />
+  <meta name="description" content="Papel — Physical print simulation engine written in pure Blood. Live GPU letterpress, risograph, 1964 CMYK halftone, 1982 Xerox, and thermal receipt printing." />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23eee7d5' stroke='%2318181b' stroke-width='2'/%3E%3Ctext x='16' y='22' text-anchor='middle' font-family='system-ui' font-weight='800' font-size='18' fill='%23dc2626'%3EP%3C/text%3E%3C/svg%3E" />
+  <title>Papel — Physical Print Simulation Engine in Pure Blood</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <!-- Normal-flow physical broadside sheet: scrolls natively at 120 FPS ProMotion (ZERO JS/WebGL during scroll) -->
+  <main id="sheet" class="sheet" aria-label="Papel Physical Print Simulation">
+    <canvas id="glCanvas" aria-hidden="true"></canvas>
+
+    <div id="sheetInner" class="sheet-inner">
+
+      <!-- 1. Masthead Bar -->
+      <header class="masthead">
+        <div class="masthead-left">
+          <span class="brand">PAPEL</span>
+          <span class="badge">PURE BLOOD · WEBGL2</span>
+        </div>
+        <div class="masthead-actions">
+          <button type="button" id="btnWipe" class="btn-outline-red" aria-pressed="false">Wipe</button>
+          <button type="button" id="btnReset" class="btn-ghost">Reset</button>
+          <a
+            id="linkGitHubTop"
+            class="btn-link-gh"
+            href="https://github.com/spookysilly/paper-sim"
+            target="_blank"
+            rel="noopener noreferrer"
+          >GitHub ↗</a>
+        </div>
+      </header>
+
+      <!-- Editorial Double Rule -->
+      <div class="double-rule" aria-hidden="true">
+        <div class="rule-thick"></div>
+        <div class="rule-thin"></div>
+      </div>
+
+      <!-- 2. 6-Mode Physical Press Switcher -->
+      <nav class="mode-grid" aria-label="Print press process">
+        <button type="button" class="mode-pill" data-mode="letterpress" aria-pressed="true">Letterpress</button>
+        <button type="button" class="mode-pill" data-mode="riso" aria-pressed="false">Risograph</button>
+        <button type="button" class="mode-pill" data-mode="cmyk" aria-pressed="false">CMYK Comic</button>
+        <button type="button" class="mode-pill" data-mode="xerox" aria-pressed="false">Xerox 1982</button>
+        <button type="button" class="mode-pill" data-mode="thermal" aria-pressed="false">Thermal</button>
+        <button type="button" class="mode-pill" data-mode="digital" aria-pressed="false">Digital Off</button>
+      </nav>
+
+      <!-- 3. Hero Specimen + Dynamic Press Field Notes -->
+      <section class="hero">
+        <div id="heroKicker" class="kicker">PHYSICAL PRINT SIMULATION ENGINE · WRITTEN IN PURE BLOOD</div>
+        <h1 id="heroHeadline" class="headline">PAPEL PRESS</h1>
+        <p id="heroSubnote" class="subnote">Every heading, button, and rule on this page is printed live on your GPU onto real Blood-baked paper stock.</p>
+      </section>
+
+      <section class="card notes-card" id="notesCard" aria-live="polite">
+        <div class="notes-header">
+          <span id="notesPreset" class="notes-preset">preset: letterpress-broadside</span>
+          <span id="notesStock" class="notes-stock">300 DPI · COTTON RAG</span>
+        </div>
+        <p id="notesBody" class="notes-body">Raking-light Sobel deboss impression, edge ink-squash halo, and subtle woodtype grain over real cotton-rag fibers.</p>
+      </section>
+
+      <!-- 4. Live Typesetter Input (16px prevents iOS Safari zoom!) -->
+      <section class="field-group">
+        <label for="headlineInput" class="section-label">LIVE TYPESETTER INPUT (TAP TO TYPE ON PAPER)</label>
+        <div id="headlineBox" class="input-box">
+          <input
+            id="headlineInput"
+            class="headline-input"
+            type="text"
+            value="PAPEL PRESS"
+            maxlength="44"
+            enterkeyhint="done"
+            autocomplete="off"
+            autocorrect="off"
+            spellcheck="false"
+            aria-label="Live specimen headline"
+          />
+        </div>
+      </section>
+
+      <!-- 5. Color & Halftone Registration Targets -->
+      <section class="swatch-group">
+        <div class="section-label">COLOR &amp; HALFTONE REGISTRATION TARGETS</div>
+        <div class="swatch-grid">
+          <div class="swatch" data-bg="#dc2626" data-fg="#ffffff">VERMILION</div>
+          <div class="swatch" data-bg="#1d4ed8" data-fg="#ffffff">FEDERAL BLUE</div>
+          <div class="swatch" data-bg="#d97706" data-fg="#111114">SUNFLOWER</div>
+          <div class="swatch" data-bg="#0d9488" data-fg="#ffffff">TEAL OVERPRINT</div>
+          <div class="swatch" data-bg="#787880" data-fg="#ffffff">50% MIDTONE</div>
+          <div class="swatch" data-bg="#111114" data-fg="#ffffff">LAMPBLACK</div>
+        </div>
+      </section>
+
+      <!-- 6 & 7. Interactive Proofing + Live Press Controls (2-col on desktop, stacked on mobile) -->
+      <div class="workspace-grid">
+        <div class="col-proofing">
+          <!-- Print Run Counter Card -->
+          <section class="card counter-card" id="counterCard">
+            <div class="counter-info">
+              <div class="card-title">PRINT RUN</div>
+              <div id="copiesValue" class="copies-num">250</div>
+              <div id="copiesLabel" class="copies-sub">numbered copies on cotton stock</div>
+            </div>
+            <div class="counter-actions">
+              <button type="button" id="btnDec" class="btn-secondary">-25</button>
+              <button type="button" id="btnInc" class="btn-primary">+25</button>
+            </div>
+          </section>
+
+          <!-- Compact Interactive Press Checklist Card -->
+          <section class="card checklist-card" id="checklistCard">
+            <div class="card-header">
+              <div class="card-title">PRESS CHECKLIST</div>
+              <button type="button" id="btnAddProof" class="btn-secondary btn-sm">+1 Proof</button>
+            </div>
+            <div class="card-divider" aria-hidden="true"></div>
+            <div id="taskList" class="task-list"></div>
+          </section>
+        </div>
+
+        <!-- Live Press Controls Card (6 sliders) -->
+        <aside class="col-controls">
+          <section class="card controls-card" id="controlsCard">
+            <div class="card-header">
+              <div class="card-title">LIVE PRESS CONTROLS</div>
+              <span id="statusBake" class="mono-meta">REAL PAPER STOCK</span>
+            </div>
+            <div class="card-divider" aria-hidden="true"></div>
+            <div id="sliderList" class="slider-list"></div>
+          </section>
+        </aside>
+      </div>
+
+      <!-- 8. About Papel & CLI Explainer + Bottom GitHub CTA Card -->
+      <section class="card about-card" id="aboutCard">
+        <div class="card-header">
+          <div class="card-title">ABOUT PAPEL</div>
+          <span class="mono-meta">OPEN SOURCE · PURE BLOOD</span>
+        </div>
+        <div class="card-divider" aria-hidden="true"></div>
+
+        <ul class="about-list" id="aboutList">
+          <li class="about-item"><strong>papel Core:</strong> 100% pure Blood with zero FFI — SIMD + multi-core physical paper, halftone, deboss, and ink simulation (~54–180 ms/render).</li>
+          <li class="about-item"><strong>papel-studio &amp; papel-live:</strong> Native macOS print workbench plus a live 120 FPS Metal post-pass UI printed directly on paper.</li>
+          <li class="about-item"><strong>Real Paper Substrates:</strong> Every paper sheet on this page was synthesized directly by Blood&apos;s <span class="inline-code">papel</span> engine and shaded live via WebGL2.</li>
+        </ul>
+
+        <div class="cli-box" id="cliBox">
+          <div class="cli-label">CLI QUICKSTART</div>
+          <code id="cliCmd" class="cli-cmd">papel render --preset riso-pink-blue --artwork poster.png -o out.jpg</code>
+        </div>
+
+        <div class="cta-row">
+          <a
+            id="linkGitHubBottom"
+            class="btn-cta-gh"
+            href="https://github.com/spookysilly/paper-sim"
+            target="_blank"
+            rel="noopener noreferrer"
+          >View on GitHub ↗</a>
+        </div>
+
+        <footer class="colophon" id="colophon">
+          github.com/spookysilly/paper-sim · Open-source pure Blood physical print engine
+        </footer>
+      </section>
+
+    </div>
+  </main>
+
+  <!-- Fixed Draggable Split-Wipe Handle aligned to #sheet bounds on both mobile & desktop -->
+  <div
+    id="wipeHandle"
+    class="wipe-handle"
+    role="slider"
+    tabindex="0"
+    aria-label="Digital versus printed split wipe position"
+    aria-valuemin="6"
+    aria-valuemax="94"
+    aria-valuenow="45"
+    hidden
+  >
+    <span class="wipe-knob" aria-hidden="true"></span>
+  </div>
+
+  <script src="./shader.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>

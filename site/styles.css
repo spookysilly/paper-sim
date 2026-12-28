@@ -1,0 +1,773 @@
+/* Papel Official Landing Page & Interactive Print Explainer
+ * - Native 120Hz ProMotion document scrolling (ZERO JS / ZERO WebGL during scroll!)
+ * - Mobile (<780px): full-bleed edge-to-edge paper sheet with seamless paper overscroll
+ * - Desktop (>=780px): crisp centered editorial broadside resting on warm archival desk
+ * - Safe-area insets, 16px input font (no iOS zoom), capability-gated hover, 44px touch targets
+ */
+
+:root {
+  --paper-bg: #eee7d5;
+  --paper-img: url("./assets/paper_letterpress.png");
+  --desk-bg: #e5e0d4;
+  --caret-col: #dc2626;
+  --ink-dark: #111114;
+  --ink-mid: #3f3f46;
+  --ink-soft: #71717a;
+  --accent-red: #dc2626;
+  --rule: #18181b;
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", system-ui, sans-serif;
+  --font-display: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Helvetica Neue", system-ui, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Monaco, monospace;
+}
+
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+
+html {
+  min-height: 100%;
+  background-color: var(--paper-bg);
+  background-image: var(--paper-img);
+  background-size: 100% auto;
+  background-repeat: repeat-y;
+  background-position: top center;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-text-size-adjust: 100%;
+  overscroll-behavior-x: none;
+}
+
+body {
+  margin: 0;
+  min-height: 100dvh;
+  background-color: var(--paper-bg);
+  background-image: var(--paper-img);
+  background-size: 100% auto;
+  background-repeat: repeat-y;
+  background-position: top center;
+  color: var(--ink-dark);
+  font-family: var(--font-sans);
+  overflow-x: clip;
+  overscroll-behavior-x: none;
+}
+
+/* Normal-flow physical broadside sheet */
+.sheet {
+  position: relative;
+  width: 100%;
+  min-height: 100dvh;
+}
+
+#glCanvas {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  pointer-events: none;
+  z-index: 1;
+}
+
+.sheet-inner {
+  position: relative;
+  z-index: 2;
+  width: 100%;
+  padding-top: calc(10px + env(safe-area-inset-top, 0px));
+  padding-right: calc(14px + env(safe-area-inset-right, 0px));
+  padding-bottom: calc(24px + env(safe-area-inset-bottom, 0px));
+  padding-left: calc(14px + env(safe-area-inset-left, 0px));
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+
+/* Transparent ultra-lean interactive DOM layer over WebGL2 */
+html.webgl-active .sheet-inner,
+html.webgl-active .sheet-inner * {
+  color: transparent !important;
+  -webkit-text-fill-color: transparent !important;
+  background-color: transparent !important;
+  border-color: transparent !important;
+  caret-color: transparent !important;
+  box-shadow: none !important;
+  text-shadow: none !important;
+  filter: none !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+/* Real native iOS blinking caret on editable headline input */
+html.webgl-active #headlineInput {
+  caret-color: var(--caret-col, #dc2626) !important;
+}
+
+/* Interactive controls: never select text on long-press, eliminate 300ms tap delay */
+button,
+a,
+[role="button"],
+[role="switch"],
+.mode-pill,
+.slider-track,
+.wipe-handle {
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  touch-action: manipulation;
+  cursor: pointer;
+}
+
+/* 1. Masthead */
+.masthead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-height: 40px;
+}
+
+.masthead-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.brand {
+  font-family: var(--font-display);
+  font-size: 16.5px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  line-height: 1.1;
+  white-space: nowrap;
+}
+
+.badge {
+  font-family: var(--font-mono);
+  font-size: 8.5px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  padding: 3px 5px;
+  border-radius: 4px;
+  background: #fee2e2;
+  color: #b91c1c;
+  white-space: nowrap;
+}
+
+.masthead-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.btn-outline-red,
+.btn-ghost,
+.btn-link-gh,
+.btn-primary,
+.btn-secondary,
+.btn-cta-gh {
+  appearance: none;
+  -webkit-appearance: none;
+  text-decoration: none;
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  font-weight: 600;
+  min-height: 40px;
+  padding: 0 11px;
+  border-radius: 6px;
+  border: 1.5px solid var(--rule);
+  background: #ffffff;
+  color: var(--ink-dark);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  white-space: nowrap;
+}
+
+.btn-outline-red {
+  border-color: var(--accent-red);
+  color: var(--accent-red);
+  min-height: 36px;
+  padding: 0 8px;
+  font-size: 11.5px;
+}
+
+.btn-ghost {
+  border-color: transparent;
+  color: var(--ink-mid);
+  min-height: 36px;
+  padding: 0 6px;
+  font-size: 11.5px;
+}
+
+.btn-link-gh {
+  background: var(--ink-dark);
+  border-color: var(--ink-dark);
+  color: #ffffff;
+  min-height: 36px;
+  padding: 0 8px;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.btn-primary {
+  background: var(--accent-red);
+  border-color: var(--accent-red);
+  color: #ffffff;
+  min-height: 42px;
+}
+
+.btn-secondary {
+  min-height: 42px;
+}
+
+.btn-sm {
+  min-height: 34px;
+  padding: 0 10px;
+  font-size: 11.5px;
+}
+
+/* Heavy Editorial Double Rule */
+.double-rule {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.rule-thick {
+  height: 2px;
+  background: var(--rule);
+  width: 100%;
+}
+.rule-thin {
+  height: 1px;
+  background: var(--rule);
+  width: 100%;
+}
+
+/* 2. 6-Mode Physical Press Switcher */
+.mode-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.mode-pill {
+  appearance: none;
+  -webkit-appearance: none;
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 600;
+  min-height: 44px;
+  padding: 5px 6px;
+  border-radius: 6px;
+  border: 1.25px solid var(--rule);
+  background: #ffffff;
+  color: var(--ink-dark);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+}
+
+.mode-pill[aria-pressed="true"] {
+  background: var(--ink-dark);
+  color: #ffffff;
+}
+
+/* 3. Hero Specimen + Dynamic Press Field Notes */
+.hero {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.kicker {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  color: var(--accent-red);
+  line-height: 1.3;
+}
+
+.headline {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 32px;
+  font-weight: 800;
+  letter-spacing: -0.025em;
+  line-height: 1.06;
+  color: var(--ink-dark);
+  word-break: break-word;
+}
+
+.subnote {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.38;
+  color: var(--ink-mid);
+}
+
+.notes-card {
+  padding: 10px 12px;
+  gap: 5px;
+}
+
+.notes-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.notes-preset {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--accent-red);
+}
+
+.notes-stock {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--ink-soft);
+}
+
+.notes-body {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.38;
+  color: var(--ink-dark);
+}
+
+/* 4. Live Typesetter Input */
+.field-group {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.section-label {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--ink-mid);
+  line-height: 1.2;
+}
+
+.input-box {
+  position: relative;
+  border: 1.5px solid var(--rule);
+  border-radius: 6px;
+  background: #ffffff;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+}
+
+.headline-input {
+  width: 100%;
+  min-height: 44px;
+  padding: 9px 12px;
+  border: 0;
+  outline: none;
+  background: transparent;
+  font-family: var(--font-sans);
+  font-size: 16px; /* >= 16px prevents iOS Safari auto-zoom */
+  font-weight: 600;
+  color: var(--ink-dark);
+}
+
+/* 5. Color & Halftone Swatches */
+.swatch-group {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.swatch-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 7px;
+}
+
+.swatch {
+  min-height: 44px;
+  border-radius: 5px;
+  padding: 5px 5px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  line-height: 1.15;
+}
+
+/* 6 & 7. Workspace Grid */
+.workspace-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 11px;
+}
+
+.col-proofing,
+.col-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  min-width: 0;
+}
+
+/* Cards */
+.card {
+  border: 1.25px solid var(--rule);
+  border-radius: 6px;
+  padding: 12px;
+  background: #ffffff;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.card-title {
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  color: var(--ink-dark);
+}
+
+.mono-meta {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--ink-soft);
+}
+
+.card-divider {
+  height: 1px;
+  width: 100%;
+  background: #71717a;
+}
+
+/* Counter Card */
+.counter-card {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 11px 12px;
+}
+
+.counter-info {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.copies-num {
+  font-family: var(--font-display);
+  font-size: 32px;
+  font-weight: 800;
+  line-height: 1.05;
+  color: var(--accent-red);
+}
+
+.copies-sub {
+  font-size: 11px;
+  color: var(--ink-mid);
+}
+
+.counter-actions {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-shrink: 0;
+}
+
+.counter-actions button {
+  min-width: 54px;
+}
+
+/* Compact Checklist */
+.task-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.switch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 40px;
+  padding: 4px 2px;
+  border: 0;
+  background: transparent;
+  width: 100%;
+  text-align: left;
+  font-family: var(--font-sans);
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink-dark);
+}
+
+.switch-label {
+  flex: 1 1 auto;
+  line-height: 1.25;
+}
+
+.switch-pill {
+  flex: 0 0 44px;
+  width: 44px;
+  height: 24px;
+  border-radius: 12px;
+  position: relative;
+}
+
+/* Compact Sliders */
+.slider-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.slider-row {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+
+.slider-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.slider-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-dark);
+}
+
+.slider-val {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--ink-mid);
+}
+
+.slider-track {
+  position: relative;
+  height: 30px;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  touch-action: none;
+}
+
+/* 8. About Papel + CLI + GitHub CTA Card */
+.about-card {
+  gap: 10px;
+}
+
+.about-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.about-item {
+  font-size: 12.5px;
+  line-height: 1.38;
+  color: var(--ink-dark);
+}
+
+.cli-box {
+  border: 1.25px solid var(--rule);
+  border-radius: 5px;
+  padding: 9px 10px;
+  background: #f4f4f5;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.cli-label {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  color: var(--ink-mid);
+}
+
+.cli-cmd {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.38;
+  color: var(--ink-dark);
+  word-break: break-word;
+}
+
+.cta-row {
+  display: flex;
+  align-items: center;
+}
+
+.btn-cta-gh {
+  width: 100%;
+  min-height: 46px;
+  background: var(--ink-dark);
+  border-color: var(--ink-dark);
+  color: #ffffff;
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+}
+
+.colophon {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--ink-soft);
+  text-align: center;
+  line-height: 1.35;
+}
+
+/* Fixed Draggable Split-Wipe Handle aligned to #sheet bounds */
+.wipe-handle {
+  position: fixed;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 44px;
+  margin-left: -22px;
+  z-index: 4;
+  touch-action: none;
+  will-change: transform;
+  background: transparent;
+}
+
+.wipe-handle[hidden] {
+  display: none;
+}
+
+.wipe-knob {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: #dc2626;
+  border: 2px solid #ffffff;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.28);
+  position: absolute;
+  top: 56%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+}
+
+.wipe-knob::before,
+.wipe-knob::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  width: 0;
+  height: 0;
+  border-top: 5px solid transparent;
+  border-bottom: 5px solid transparent;
+  transform: translateY(-50%);
+}
+
+.wipe-knob::before {
+  left: 6px;
+  border-right: 6px solid #ffffff;
+}
+
+.wipe-knob::after {
+  right: 6px;
+  border-left: 6px solid #ffffff;
+}
+
+/* Hover strictly gated behind pointer capability */
+@media (hover: hover) and (pointer: fine) {
+  .mode-pill:hover,
+  .btn-secondary:hover,
+  .btn-outline-red:hover,
+  .btn-ghost:hover,
+  .btn-link-gh:hover,
+  .btn-cta-gh:hover {
+    opacity: 0.92;
+  }
+}
+
+/* Desktop (>=780px): Centered editorial broadside sheet resting on warm archival studio desk */
+@media (min-width: 780px) {
+  html,
+  body {
+    background-color: var(--desk-bg);
+    background-image: none;
+  }
+
+  body {
+    padding: 24px 20px 44px;
+  }
+
+  .sheet {
+    max-width: 760px;
+    min-height: auto;
+    margin: 0 auto;
+    border-radius: 3px;
+    overflow: hidden;
+    box-shadow:
+      0 20px 56px rgba(24, 20, 14, 0.16),
+      0 3px 10px rgba(24, 20, 14, 0.08),
+      0 0 0 1px rgba(24, 20, 14, 0.06);
+  }
+
+  .sheet-inner {
+    padding: 22px 28px 28px;
+    gap: 14px;
+  }
+
+  .brand {
+    font-size: 20px;
+  }
+
+  .badge {
+    font-size: 10px;
+    padding: 4px 7px;
+  }
+
+  .mode-grid {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .swatch-grid {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .workspace-grid {
+    grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
+    gap: 14px;
+    align-items: start;
+  }
+
+  .headline {
+    font-size: 40px;
+  }
+}

@@ -1,0 +1,616 @@
+namespace papel_live
+
+// ============================================================================
+// Papel Live — Real-Time Physically Printed Interactive Blood UI (60-120 FPS)
+// ============================================================================
+
+priv const PAPER_TEX_W: u64 = 1024u64
+priv const PAPER_TEX_H: u64 = 768u64
+priv const GRAIN_TEX_SZ: u64 = 256u64
+
+pub enum Msg {
+    SetMode { mode: PressMode },
+    SetHeadline { text: str },
+    SetSubnote { text: str },
+    ToggleTask { idx: u64 },
+    AddTask,
+    BumpCopies { delta: i64 },
+    ToggleWipe,
+    SetWipe { v: f32 },
+    SetDeboss { v: f32 },
+    SetMisreg { v: f32 },
+    SetLpi { v: f32 },
+    SetGrain { v: f32 },
+    SetLightAngle { v: f32 },
+    SetPaperStrength { v: f32 },
+    ResetPress,
+}
+
+pub struct TaskEntry {
+    pub title: str
+    pub done: bool
+}
+
+pub struct LiveState {
+    pub mode: PressMode
+    pub uniforms: PressUniforms
+    pub headline: str
+    pub subnote: str
+    pub tasks: Vec<TaskEntry>
+    pub copies: i64
+    pub wipe_enabled: bool
+    pub seed: i64
+    pub paper_dirty: bool
+    pub grain_dirty: bool
+    pub uniforms_dirty: bool
+    pub last_bake_ms: f64
+}
+
+pub fn LiveState.initial(mode: PressMode, split_x: f32) -> LiveState {
+    let u = mode.default_uniforms()
+    u.split_x = split_x
+    LiveState {
+        mode,
+        uniforms: u,
+        headline: "THE DAILY PRESS",
+        subnote: "Every button, slider, and letter here is printed live onto physical paper on the GPU at 120 FPS.",
+        tasks: [
+            TaskEntry { title: "Type directly into the headline box above", done: true },
+            TaskEntry { title: "Drag Plate Drift & Deboss sliders on the right", done: false },
+            TaskEntry { title: "Press 1-6 to hot-swap physical print presses", done: false },
+            TaskEntry { title: "Toggle Wipe 50% to compare digital vs. printed", done: false },
+        ],
+        copies: 250i64,
+        wipe_enabled: split_x > 0.01f32,
+        seed: 42i64,
+        paper_dirty: true,
+        grain_dirty: true,
+        uniforms_dirty: true,
+        last_bake_ms: 0.0,
+    }
+}
+
+pub fn LiveState.on_msg(mut s: LiveState, move msg: Msg) {
+    match move msg {
+        .SetMode { mode } => {
+            if s.mode != mode {
+                let prev_split = s.uniforms.split_x
+                s.mode = mode
+                s.uniforms = mode.default_uniforms()
+                s.uniforms.split_x = prev_split
+                s.paper_dirty = true
+                s.uniforms_dirty = true
+            }
+        }
+        .SetHeadline { text } => { s.headline = text }
+        .SetSubnote { text } => { s.subnote = text }
+        .ToggleTask { idx } => {
+            if idx < s.tasks.len() {
+                s.tasks[idx].done = !s.tasks[idx].done
+            }
+        }
+        .AddTask => {
+            let n = s.tasks.len() + 1u64
+            s.tasks.push(TaskEntry { title: "Fresh press proof #$n", done: false })
+        }
+        .BumpCopies { delta } => {
+            let next = s.copies + delta
+            s.copies = if next < 1i64 { 1i64 } else if next > 10000i64 { 10000i64 } else { next }
+        }
+        .ToggleWipe => {
+            s.wipe_enabled = !s.wipe_enabled
+            s.uniforms.split_x = if s.wipe_enabled { 0.50f32 } else { 0.0f32 }
+            s.uniforms_dirty = true
+        }
+        .SetWipe { v } => {
+            s.uniforms.split_x = clamp_f32(v, 0.0f32, 0.95f32)
+            s.wipe_enabled = s.uniforms.split_x > 0.01f32
+            s.uniforms_dirty = true
+        }
+        .SetDeboss { v } => {
+            s.uniforms.deboss = clamp_f32(v, 0.0f32, 1.6f32)
+            s.uniforms_dirty = true
+        }
+        .SetMisreg { v } => {
+            s.uniforms.misreg_px = clamp_f32(v, 0.0f32, 8.0f32)
+            s.uniforms_dirty = true
+        }
+        .SetLpi { v } => {
+            s.uniforms.lpi = clamp_f32(v, 28.0f32, 140.0f32)
+            s.uniforms_dirty = true
+        }
+        .SetGrain { v } => {
+            s.uniforms.grain = clamp_f32(v, 0.0f32, 1.2f32)
+            s.uniforms_dirty = true
+        }
+        .SetLightAngle { v } => {
+            s.uniforms.light_angle_rad = clamp_f32(v, 0.0f32, 360.0f32) * 0.0174532925f32
+            s.uniforms_dirty = true
+        }
+        .SetPaperStrength { v } => {
+            s.uniforms.paper_strength = clamp_f32(v, 0.0f32, 1.5f32)
+            s.uniforms_dirty = true
+        }
+        .ResetPress => {
+            s.uniforms = s.mode.default_uniforms()
+            s.wipe_enabled = false
+            s.uniforms_dirty = true
+        }
+    }
+}
+
+pub fn LiveState.sync_gpu(mut s: LiveState, press_handle: u64) needs { std.sys.Env, std.sys.Fs, std.tasks.Tasks, PapelMetalPress } {
+    if press_handle == 0u64 { return }
+    if s.grain_dirty {
+        let g = bake_tileable_grain_rgba(GRAIN_TEX_SZ, s.seed)
+        let _ = PapelMetalPress.upload_grain(press_handle, g.view_of(), GRAIN_TEX_SZ.to_u32(), GRAIN_TEX_SZ.to_u32())
+        s.grain_dirty = false
+    }
+    if s.paper_dirty {
+        let t0 = std.perf.now_ns()
+        let p = bake_paper_rgba(s.mode, PAPER_TEX_W, PAPER_TEX_H, s.seed)
+        let _ = PapelMetalPress.upload_paper(press_handle, p.view_of(), PAPER_TEX_W.to_u32(), PAPER_TEX_H.to_u32())
+        s.last_bake_ms = papel.elapsed_ms(t0)
+        s.paper_dirty = false
+    }
+    if s.uniforms_dirty {
+        PapelMetalPress.set_uniforms(press_handle, s.uniforms)
+        s.uniforms_dirty = false
+    }
+}
+
+// ============================================================================
+// UI Declaration — High-Contrast Editorial Artwork Rendered Directly by pkg/ui
+// (White surfaces become bare physical paper; ink/accents pass through Metal!)
+// ============================================================================
+
+pub fn draw(s: LiveState, mut v: ui.View<Msg>) {
+    // Hotkeys: 1-6 swap physical print processes live, W toggles 50/50 split wipe, R resets
+    v.key(.Char { ch: 49u32 }, ui.Mods {}, .SetMode { mode: .Letterpress })
+    v.key(.Char { ch: 50u32 }, ui.Mods {}, .SetMode { mode: .Risograph })
+    v.key(.Char { ch: 51u32 }, ui.Mods {}, .SetMode { mode: .CmykComic })
+    v.key(.Char { ch: 52u32 }, ui.Mods {}, .SetMode { mode: .Xerox1982 })
+    v.key(.Char { ch: 53u32 }, ui.Mods {}, .SetMode { mode: .Thermal })
+    v.key(.Char { ch: 54u32 }, ui.Mods {}, .SetMode { mode: .Digital })
+    v.key(.Char { ch: 119u32 }, ui.Mods {}, .ToggleWipe)
+    v.key(.Char { ch: 114u32 }, ui.Mods {}, .ResetPress)
+
+    let theme = ui.tokens.Theme.Light
+    let paper_bg = ui.Color.from_rgb(0xffffffu32, 1.0f32)
+    let ink_dark = ui.Color.from_rgb(0x111114u32, 1.0f32)
+    let ink_mid = ui.Color.from_rgb(0x3f3f46u32, 1.0f32)
+    let ink_soft = ui.Color.from_rgb(0x71717au32, 1.0f32)
+    let accent_red = ui.Color.from_rgb(0xdc2626u32, 1.0f32)
+    let accent_blue = ui.Color.from_rgb(0x1d4ed8u32, 1.0f32)
+    let accent_gold = ui.Color.from_rgb(0xd97706u32, 1.0f32)
+    let accent_teal = ui.Color.from_rgb(0x0d9488u32, 1.0f32)
+    let rule_col = ui.Color.from_rgb(0x18181bu32, 1.0f32)
+    let subtle_fill = ui.Color.from_rgb(0xf4f4f6u32, 1.0f32)
+    let white = ui.Color.from_rgb(0xffffffu32, 1.0f32)
+
+    let root_st = v.style(ui.Style { bg: .Some(paper_bg) })
+    v.col("root", ui.Box { w: .Fill, h: .Fill, style: root_st }, |mut v| {
+        // ── Top Press Masthead Bar ───────────────────────────────────────────
+        let bar_st = v.style(ui.Style { pad: ui.Insets.xy(22.0f32, 12.0f32) })
+        v.row("masthead", ui.Box { w: .Fill, h: .Hug, gap: 10.0f32, align: .Center, style: bar_st }, |mut v| {
+            let brand_st = v.style(ui.Style { font: ui.Font.sized(16.0f32, ui.FACE_BOLD), color: .Some(ink_dark) })
+            v.text("brand", "PAPEL LIVE", brand_st)
+            ui.kit.badge(mut v, "fps_badge", "METAL 120Hz", .Danger, theme)
+            v.spacer("m_sp", .Fill, .Hug)
+
+            // Process selector pills
+            let modes: Vec<PressMode> = [.Letterpress, .Risograph, .CmykComic, .Xerox1982, .Thermal, .Digital]
+            for m in modes {
+                let active = s.mode == m
+                let pill_st = if active {
+                    v.style(ui.Style {
+                        bg: .Some(ink_dark),
+                        radius: 4.0f32,
+                        pad: ui.Insets.xy(10.0f32, 5.0f32),
+                    })
+                } else {
+                    v.style(ui.Style {
+                        bg: .Some(paper_bg),
+                        hover_bg: .Some(subtle_fill),
+                        border: .Some(rule_col),
+                        border_w: 1.0f32,
+                        radius: 4.0f32,
+                        pad: ui.Insets.xy(10.0f32, 5.0f32),
+                    })
+                }
+                v.row("mode_${m.id()}", ui.Box { w: .Hug, h: .Hug, align: .Center, style: pill_st }, |mut v| {
+                    let lbl_st = v.style(ui.Style {
+                        font: ui.Font.sized(11.5f32, if active { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }),
+                        color: .Some(if active { white } else { ink_dark }),
+                    })
+                    v.text("lbl", m.label(), lbl_st)
+                })
+                v.on_click(.SetMode { mode: m })
+            }
+
+            let wipe_st = if s.wipe_enabled {
+                v.style(ui.Style { bg: .Some(accent_red), radius: 4.0f32, pad: ui.Insets.xy(10.0f32, 5.0f32) })
+            } else {
+                v.style(ui.Style { bg: .Some(paper_bg), hover_bg: .Some(subtle_fill), border: .Some(accent_red), border_w: 1.0f32, radius: 4.0f32, pad: ui.Insets.xy(10.0f32, 5.0f32) })
+            }
+            v.row("btn_wipe", ui.Box { w: .Hug, h: .Hug, align: .Center, style: wipe_st }, |mut v| {
+                let wt = v.style(ui.Style { font: ui.Font.sized(11.5f32, ui.FACE_SEMIBOLD), color: .Some(if s.wipe_enabled { white } else { accent_red }) })
+                v.text("wl", "Split Wipe", wt)
+            })
+            v.on_click(.ToggleWipe)
+        })
+
+        // Heavy editorial double rule
+        let rule2_st = v.style(ui.Style { bg: .Some(rule_col) })
+        v.rect("top_rule_1", ui.Box { w: .Fill, h: .Fixed { pt: 2.0f32 }, style: rule2_st })
+        v.spacer("rule_gap", .Fill, .Fixed { pt: 2.0f32 })
+        v.rect("top_rule_2", ui.Box { w: .Fill, h: .Fixed { pt: 1.0f32 }, style: rule2_st })
+
+        // ── Main 2-Column Printed Workspace ──────────────────────────────────
+        let main_pad = v.style(ui.Style { pad: ui.Insets.xy(28.0f32, 22.0f32) })
+        v.row("body", ui.Box { w: .Fill, h: .Fill, gap: 28.0f32, style: main_pad }, |mut v| {
+            // LEFT COLUMN: Live Interactive Editorial App
+            v.col("left_sheet", ui.Box { w: .Fill, h: .Fill, gap: 18.0f32 }, |mut v| {
+                // Live display headline banner + editable text input
+                v.col("hero", ui.Box { w: .Fill, h: .Hug, gap: 8.0f32 }, |mut v| {
+                    let kicker_st = v.style(ui.Style { font: ui.Font.sized(11.0f32, ui.FACE_MONO), color: .Some(accent_red) })
+                    v.text("kicker", "EDITION NO. 01  ·  REAL-TIME PHYSICAL UI  ·  ${s.mode.label()}  ·  PAPER BAKED IN ${fmt1(s.last_bake_ms)} MS", kicker_st)
+
+                    let disp_st = v.style(ui.Style { font: ui.Font.sized(40.0f32, ui.FACE_BOLD), color: .Some(ink_dark) })
+                    v.text("disp_h", s.headline, disp_st)
+
+                    let sub_st = v.style(ui.Style { font: ui.Font.sized(14.0f32, ui.FACE_REGULAR), color: .Some(ink_mid) })
+                    v.text("sub_t", s.subnote, sub_st)
+                })
+
+                // Live editable text field (every keystroke gets printed live!)
+                v.col("edit_grp", ui.Box { w: .Fill, h: .Hug, gap: 6.0f32 }, |mut v| {
+                    let lbl_st = v.style(ui.Style { font: ui.Font.sized(11.0f32, ui.FACE_SEMIBOLD), color: .Some(ink_mid) })
+                    v.text("ed_lbl", "LIVE TYPESETTER INPUT (CLICK & TYPE DIRECTLY ON THE PAPER)", lbl_st)
+                    let fld_st = v.style(ui.Style {
+                        bg: .Some(paper_bg),
+                        color: .Some(ink_dark),
+                        border: .Some(rule_col),
+                        border_w: 1.5f32,
+                        radius: 4.0f32,
+                        pad: ui.Insets.xy(12.0f32, 8.0f32),
+                        font: ui.Font.sized(15.0f32, ui.FACE_MEDIUM),
+                    })
+                    v.field("headline_input", "Headline", s.headline, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 38.0f32 }, style: fld_st }, |move next: str| -> Msg {
+                        Msg.SetHeadline { text: move next }
+                    })
+                })
+
+                // Color & Halftone Registration Proof Strip (shows off CMYK rosettes, Riso overprints & thermal dither!)
+                v.col("proof_strip", ui.Box { w: .Fill, h: .Hug, gap: 6.0f32 }, |mut v| {
+                    let lbl_st = v.style(ui.Style { font: ui.Font.sized(11.0f32, ui.FACE_SEMIBOLD), color: .Some(ink_mid) })
+                    v.text("pr_lbl", "COLOR & HALFTONE REGISTRATION TARGETS", lbl_st)
+                    v.row("swatches", ui.Box { w: .Fill, h: .Fixed { pt: 52.0f32 }, gap: 8.0f32 }, |mut v| {
+                        draw_swatch(mut v, "sw_red", "VERMILION", accent_red, white)
+                        draw_swatch(mut v, "sw_blue", "FEDERAL BLUE", accent_blue, white)
+                        draw_swatch(mut v, "sw_gold", "SUNFLOWER", accent_gold, ink_dark)
+                        draw_swatch(mut v, "sw_teal", "TEAL OVERPRINT", accent_teal, white)
+                        draw_swatch(mut v, "sw_mid", "50% MIDTONE", ui.Color.from_rgb(0x787880u32, 1.0f32), white)
+                        draw_swatch(mut v, "sw_k", "LAMPBLACK", ink_dark, white)
+                    })
+                })
+
+                // Interactive Press Run Card + Checklist (real toggles & buttons!)
+                v.row("lower_cards", ui.Box { w: .Fill, h: .Fill, gap: 16.0f32 }, |mut v| {
+                    // Interactive Checklist Card
+                    let card_st = v.style(ui.Style {
+                        bg: .Some(paper_bg),
+                        border: .Some(rule_col),
+                        border_w: 1.25f32,
+                        radius: 4.0f32,
+                        pad: ui.Insets.all(14.0f32),
+                    })
+                    v.col("tasks_card", ui.Box { w: .Fill, h: .Fill, gap: 10.0f32, style: card_st }, |mut v| {
+                        v.row("tc_hdr", ui.Box { w: .Fill, h: .Hug, align: .Center }, |mut v| {
+                            let h_st = v.style(ui.Style { font: ui.Font.sized(13.0f32, ui.FACE_BOLD), color: .Some(ink_dark) })
+                            v.text("th", "PRESS CHECKLIST", h_st)
+                            v.spacer("tsp", .Fill, .Hug)
+                            ui.kit.button(mut v, "add_task", "+ Add Proof", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, theme, .AddTask)
+                        })
+                        let thin_r = v.style(ui.Style { bg: .Some(ink_soft) })
+                        v.rect("tdiv", ui.Box { w: .Fill, h: .Fixed { pt: 1.0f32 }, style: thin_r })
+
+                        v.scroll("task_scroll", ui.Box { w: .Fill, h: .Fill, gap: 8.0f32 }, |mut v| {
+                            for i in 0..s.tasks.len() {
+                                let t = s.tasks[i]
+                                ui.kit.switch(mut v, "tsk_$i", t.title, t.done, .ToggleTask { idx: i }, theme)
+                            }
+                        })
+                    })
+
+                    // Edition Counter & Stamp Card
+                    v.col("counter_card", ui.Box { w: .Fixed { pt: 230.0f32 }, h: .Fill, gap: 12.0f32, style: card_st }, |mut v| {
+                        let h_st = v.style(ui.Style { font: ui.Font.sized(13.0f32, ui.FACE_BOLD), color: .Some(ink_dark) })
+                        v.text("ch", "PRINT RUN", h_st)
+                        let big_st = v.style(ui.Style { font: ui.Font.sized(44.0f32, ui.FACE_BOLD), color: .Some(accent_red) })
+                        v.text("cnum", "${s.copies}", big_st)
+                        let sub_c = v.style(ui.Style { font: ui.Font.sized(11.5f32, ui.FACE_REGULAR), color: .Some(ink_mid) })
+                        v.text("clbl", "numbered copies on cotton stock", sub_c)
+                        v.spacer("csp", .Fill, .Fill)
+                        v.row("cbtns", ui.Box { w: .Fill, h: .Hug, gap: 8.0f32 }, |mut v| {
+                            ui.kit.button(mut v, "c_dec", "-25", ui.kit.ButtonStyle { kind: .Secondary, size: .Md, fill: true }, theme, .BumpCopies { delta: -25i64 })
+                            ui.kit.button(mut v, "c_inc", "+25", ui.kit.ButtonStyle { kind: .Primary, size: .Md, fill: true }, theme, .BumpCopies { delta: 25i64 })
+                        })
+                    })
+                })
+            })
+
+            // RIGHT COLUMN: Live Real-Time GPU Press Sliders (themselves printed onto the paper!)
+            let ins_st = v.style(ui.Style {
+                bg: .Some(paper_bg),
+                border: .Some(rule_col),
+                border_w: 1.5f32,
+                radius: 4.0f32,
+                pad: ui.Insets.all(16.0f32),
+            })
+            v.col("press_controls", ui.Box { w: .Fixed { pt: 310.0f32 }, h: .Fill, gap: 12.0f32, style: ins_st }, |mut v| {
+                v.row("pc_hdr", ui.Box { w: .Fill, h: .Hug, align: .Center }, |mut v| {
+                    let h_st = v.style(ui.Style { font: ui.Font.sized(13.5f32, ui.FACE_BOLD), color: .Some(ink_dark) })
+                    v.text("pch", "LIVE PRESS CONTROLS", h_st)
+                    v.spacer("psp", .Fill, .Hug)
+                    ui.kit.button(mut v, "btn_rst", "Reset", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, theme, .ResetPress)
+                })
+                let r_st = v.style(ui.Style { bg: .Some(rule_col) })
+                v.rect("pdiv", ui.Box { w: .Fill, h: .Fixed { pt: 1.0f32 }, style: r_st })
+
+                draw_live_slider(mut v, "sl_deboss", "Letterpress Deboss", s.uniforms.deboss, 0.0f32, 1.6f32, 0.05f32, "${fmt2(s.uniforms.deboss)}", ink_dark, ink_mid, theme, |x: f32| -> Msg { Msg.SetDeboss { v: x } })
+                draw_live_slider(mut v, "sl_misreg", "Plate / Drum Drift", s.uniforms.misreg_px, 0.0f32, 6.0f32, 0.1f32, "${fmt1(s.uniforms.misreg_px.to_f64())} px", ink_dark, ink_mid, theme, |x: f32| -> Msg { Msg.SetMisreg { v: x } })
+                draw_live_slider(mut v, "sl_lpi", "Screen Ruling", s.uniforms.lpi, 28.0f32, 140.0f32, 2.0f32, "${fmt0(s.uniforms.lpi)} lpi", ink_dark, ink_mid, theme, |x: f32| -> Msg { Msg.SetLpi { v: x } })
+                draw_live_slider(mut v, "sl_grain", "Ink Grain & Tooth", s.uniforms.grain, 0.0f32, 1.1f32, 0.02f32, "${fmt2(s.uniforms.grain)}", ink_dark, ink_mid, theme, |x: f32| -> Msg { Msg.SetGrain { v: x } })
+                let deg = s.uniforms.light_angle_rad * 57.2957795f32
+                draw_live_slider(mut v, "sl_light", "Raking Light Angle", deg, 0.0f32, 360.0f32, 5.0f32, "${fmt0(deg)}°", ink_dark, ink_mid, theme, |x: f32| -> Msg { Msg.SetLightAngle { v: x } })
+                draw_live_slider(mut v, "sl_paper", "Paper Substrate", s.uniforms.paper_strength, 0.0f32, 1.5f32, 0.05f32, "${fmt2(s.uniforms.paper_strength)}", ink_dark, ink_mid, theme, |x: f32| -> Msg { Msg.SetPaperStrength { v: x } })
+
+                v.rect("pdiv2", ui.Box { w: .Fill, h: .Fixed { pt: 1.0f32 }, style: r_st })
+
+                let wipe_pct = s.uniforms.split_x * 100.0f32
+                draw_live_slider(mut v, "sl_wipe", "Digital / Print Wipe", s.uniforms.split_x, 0.0f32, 0.95f32, 0.01f32, "${fmt0(wipe_pct)}%", ink_dark, ink_mid, theme, |x: f32| -> Msg { Msg.SetWipe { v: x } })
+
+                v.spacer("bot_sp", .Fill, .Fill)
+                let tip_st = v.style(ui.Style { font: ui.Font.sized(11.0f32, ui.FACE_MONO), color: .Some(ink_soft) })
+                v.text("tip", "Keys: 1-6 Press · W Wipe · R Reset", tip_st)
+            })
+        })
+    })
+}
+
+priv fn draw_swatch(mut v: ui.View<Msg>, key: str, label: str, bg: ui.Color, fg: ui.Color) {
+    let st = v.style(ui.Style {
+        bg: .Some(bg),
+        radius: 3.0f32,
+        pad: ui.Insets.xy(8.0f32, 6.0f32),
+    })
+    v.col(key, ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: st }, |mut v| {
+        let tst = v.style(ui.Style { font: ui.Font.sized(10.5f32, ui.FACE_BOLD), color: .Some(fg) })
+        v.text("l", label, tst)
+    })
+}
+
+priv fn draw_live_slider(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    val: f32,
+    min_v: f32,
+    max_v: f32,
+    step_v: f32,
+    val_str: str,
+    ink_dark: ui.Color,
+    ink_mid: ui.Color,
+    theme: ui.tokens.Theme,
+    on_change: |f32| -> Msg,
+) {
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 3.0f32 }, |mut v| {
+        v.row("h", ui.Box { w: .Fill, h: .Hug, align: .Center }, |mut v| {
+            let ls = v.style(ui.Style { font: ui.Font.sized(11.5f32, ui.FACE_SEMIBOLD), color: .Some(ink_dark) })
+            let vs = v.style(ui.Style { font: ui.Font.sized(11.0f32, ui.FACE_MONO), color: .Some(ink_mid) })
+            v.text("l", label, ls)
+            v.spacer("s", .Fill, .Hug)
+            v.text("v", val_str, vs)
+        })
+        ui.kit.slider(mut v, "sl", label, val, ui.kit.SliderSpec { min: min_v, max: max_v, step: step_v, width: 274.0f32 }, theme, on_change)
+    })
+}
+
+// ============================================================================
+// CLI Launch & Headless Metal Screenshot Capture
+// ============================================================================
+
+priv struct LiveCli {
+    mode: PressMode
+    split_x: f32
+    screenshot: Option<str>
+    export_web_assets: Option<str>
+    width: f32
+    height: f32
+}
+
+priv fn parse_mode(raw: str) -> PressMode {
+    let k = papel.ascii_lower(raw.trim())
+    if k == "digital" || k == "off" { .Digital }
+    else if k == "riso" || k == "risograph" { .Risograph }
+    else if k == "cmyk" || k == "comic" || k == "offset" { .CmykComic }
+    else if k == "xerox" || k == "photocopy" { .Xerox1982 }
+    else if k == "thermal" || k == "receipt" { .Thermal }
+    else { .Letterpress }
+}
+
+priv fn parse_cli(args: [str]) -> Option<LiveCli> needs { std.sys.Stdio } {
+    let cfg = LiveCli {
+        mode: .Letterpress,
+        split_x: 0.0f32,
+        screenshot: .None,
+        export_web_assets: .None,
+        width: 1280.0f32,
+        height: 820.0f32,
+    }
+    let i: u64 = 0u64
+    while i < args.len() {
+        let a = args[i]
+        if a == "-h" || a == "--help" {
+            let msg = std.bytes.of_str("Papel Live — Real-Time Metal Printed-Paper UI\n\nUsage: papel-live [--mode letterpress|riso|cmyk|xerox|thermal|digital] [--split 0..1] [--screenshot OUT.png] [--export-web-assets DIR]\n")
+            try { std.sys.Stdio.write_out(msg)? } catch { _ => () }
+            return .None
+        } else if a == "--mode" && i + 1u64 < args.len() {
+            cfg.mode = parse_mode(args[i + 1u64])
+            i += 2u64
+        } else if a == "--split" && i + 1u64 < args.len() {
+            if try { Option<f64>.Some(std.num.parse_f64(args[i + 1u64])?) } catch { _ => Option<f64>.None } is .Some(v) {
+                cfg.split_x = clamp_f32(v.to_f32(), 0.0f32, 0.95f32)
+            }
+            i += 2u64
+        } else if a == "--screenshot" && i + 1u64 < args.len() {
+            cfg.screenshot = .Some(args[i + 1u64].clone())
+            i += 2u64
+        } else if a == "--export-web-assets" && i + 1u64 < args.len() {
+            cfg.export_web_assets = .Some(args[i + 1u64].clone())
+            i += 2u64
+        } else {
+            i += 1u64
+        }
+    }
+    .Some(cfg)
+}
+
+priv fn run_headless(cfg: LiveCli, out_path: str, mut s: LiveState) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, ui.WindowHost, PapelMetalPress } {
+    let sh = ui.Window.open(cfg.width, cfg.height, "Papel Live", ui.tokens.Theme.Light, ui.SurfaceMode.Headless { scale: ui.BackingScale.Retina2x })
+    if !sh.is_open() { return 2u8 }
+    let host = sh.host_handle()
+    let ph = PapelMetalPress.attach(host)
+    defer {
+        PapelMetalPress.detach(host, ph)
+        sh.close()
+    }
+    s.sync_gpu(ph)
+
+    let scene = ui.Scene.new<Msg>(cfg.width, cfg.height)
+    let k1 = scene.step_host_with(s, mut sh, |st: LiveState, mut v: ui.View<Msg>| { draw(st, mut v) })
+    let _ = sh.present_offscreen(mut scene, k1, false)
+    let k2 = scene.step_host_with(s, mut sh, |st: LiveState, mut v: ui.View<Msg>| { draw(st, mut v) })
+    let _ = sh.present_offscreen(mut scene, k2, false)
+
+    if sh.screenshot(out_path) {
+        let msg = std.bytes.of_str("Saved live physical print UI screenshot to $out_path\n")
+        try { std.sys.Stdio.write_out(msg)? } catch { _ => () }
+        0u8
+    } else {
+        1u8
+    }
+}
+
+priv fn run_live(cfg: LiveCli, move state: LiveState) -> u8 needs { std.sys.Env, std.sys.Fs, std.tasks.Tasks, ui.WindowHost, PapelMetalPress } {
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer r.close()
+    let s = move state
+    let opened = false
+    let press_handle: u64 = 0u64
+    let attached_host: u64 = 0u64
+    let clean = true
+    defer {
+        if press_handle != 0u64 {
+            PapelMetalPress.detach(attached_host, press_handle)
+        }
+        if !clean { r.abort_turn() }
+    }
+
+    while !r.should_exit() {
+        clean = false
+        r.sh.clear()
+        let spec = ui.app.WindowSpec {
+            kind: .Standard {
+                initial_size: ui.app.Size { w: cfg.width, h: cfg.height },
+                min: .Some(ui.app.Size { w: 920.0f32, h: 620.0f32 }),
+            },
+            theme: ui.tokens.Theme.Light,
+        }
+        r.sh.window_with(ui.app.MAIN, "Papel Live — Real-Time Physical Print UI", spec)
+        r.reconcile_windows()
+        if !opened {
+            if !r.is_open(ui.app.MAIN) { clean = true; return 2u8 }
+            opened = true
+        }
+        let pump = r.begin_pre_shell()
+        loop {
+            match move pump {
+                .Done => {
+                    if r.is_post_route() { break }
+                    if r.check_quit_after_step() { clean = true; return 0u8 }
+                    let qp = r.maybe_queue_quit()
+                    if !(qp is .Done) { pump = move qp; continue }
+                    r.reconcile_wakes()
+                    r.begin_post_route()
+                    pump = r.poll_and_begin_route()
+                }
+                .Draw { slot } => {
+                    let leased = r.take_slot(slot)
+                    if move leased is .Some(lw) {
+                        defer r.restore_slot(slot, move lw)
+                        let h = lw.sh.host_handle()
+                        if press_handle == 0u64 && h != 0u64 {
+                            press_handle = PapelMetalPress.attach(h)
+                            attached_host = h
+                        }
+                        s.sync_gpu(press_handle)
+                        draw(s, mut lw.session.scene.draft)
+                    }
+                    pump = r.after_draw()
+                }
+                .On { slot, msg } => {
+                    let sink = r.begin_on_any(slot)
+                    s.on_msg(move msg)
+                    pump = r.end_on_any(slot, move sink)
+                }
+                .ShellChange { .. } => { pump = .Done }
+            }
+        }
+        clean = true
+    }
+    0u8
+}
+
+priv fn clamp_f32(v: f32, lo: f32, hi: f32) -> f32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+priv fn fmt0(v: f32) -> str {
+    let n = v.round().to_i64()
+    "$n"
+}
+
+priv fn fmt1(v: f64) -> str {
+    let s = (v * 10.0 + 0.5).floor().to_u64()
+    let a = s / 10u64
+    let b = s % 10u64
+    "$a.$b"
+}
+
+priv fn fmt2(v: f32) -> str {
+    let s = (v.to_f64() * 100.0 + 0.5).floor().to_u64()
+    let a = s / 100u64
+    let b = s % 100u64
+    if b < 10u64 { "$a.0$b" } else { "$a.$b" }
+}
+
+priv fn entry_live() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, ui.WindowHost, PapelMetalPress } {
+    let args = std.os.args()
+    let .Some(cfg) = parse_cli(args) else { return 0u8 }
+    if cfg.export_web_assets is .Some(out_dir) {
+        return export_web_assets(out_dir, 42i64)
+    }
+    let state = LiveState.initial(cfg.mode, cfg.split_x)
+    match cfg.screenshot {
+        .Some(out_path) => run_headless(cfg, out_path, mut state)
+        .None => run_live(cfg, move state)
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, PapelMetalPress } {
+        entry_live()
+    }
+}
