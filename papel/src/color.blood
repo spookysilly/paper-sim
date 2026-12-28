@@ -1,0 +1,456 @@
+namespace papel
+
+/// Shared 1024-entry Beer-Lambert transmittance LUT: T^dens for dens in [0, 3.0].
+pub struct InkTransmittanceLut {
+    pub r: Vec<f32>
+    pub g: Vec<f32>
+    pub b: Vec<f32>
+}
+
+pub const EXP_LUT_MAX_DENS: f32 = 3.0f32
+pub const EXP_LUT_STEPS: u64 = 1024u64
+
+pub fn ink_transmittance_rgb(srgb: [f32; 3]) -> [f32; 3] {
+    [
+        clamp_f32(srgb_to_linear_val(srgb[0]), 1e-3f32, 1.0f32),
+        clamp_f32(srgb_to_linear_val(srgb[1]), 1e-3f32, 1.0f32),
+        clamp_f32(srgb_to_linear_val(srgb[2]), 1e-3f32, 1.0f32),
+    ]
+}
+
+pub fn InkTransmittanceLut.from_srgb(srgb: [f32; 3]) -> InkTransmittanceLut {
+    let t = ink_transmittance_rgb(srgb)
+    InkTransmittanceLut.from_linear(t)
+}
+
+pub fn InkTransmittanceLut.from_linear(t: [f32; 3]) -> InkTransmittanceLut {
+    let lr = clamp_f32(t[0], 1e-3f32, 1.0f32).ln()
+    let lg = clamp_f32(t[1], 1e-3f32, 1.0f32).ln()
+    let lb = clamp_f32(t[2], 1e-3f32, 1.0f32).ln()
+    let r = Vec.with_capacity<f32>(EXP_LUT_STEPS + 1u64)
+    let g = Vec.with_capacity<f32>(EXP_LUT_STEPS + 1u64)
+    let b = Vec.with_capacity<f32>(EXP_LUT_STEPS + 1u64)
+    for i in 0..=EXP_LUT_STEPS {
+        let d = (i.to_f32() / EXP_LUT_STEPS.to_f32()) * EXP_LUT_MAX_DENS
+        r.push((lr * d).exp())
+        g.push((lg * d).exp())
+        b.push((lb * d).exp())
+    }
+    InkTransmittanceLut { r, g, b }
+}
+
+@inline
+pub fn InkTransmittanceLut.eval(lut: InkTransmittanceLut, dens: f32) -> [f32; 3] {
+    let d = clamp_f32(dens, 0.0f32, EXP_LUT_MAX_DENS)
+    let f = (d / EXP_LUT_MAX_DENS) * EXP_LUT_STEPS.to_f32()
+    let idx = f.floor().to_u64()
+    if idx >= EXP_LUT_STEPS {
+        return [lut.r[EXP_LUT_STEPS], lut.g[EXP_LUT_STEPS], lut.b[EXP_LUT_STEPS]]
+    }
+    let frac = f - idx.to_f32()
+    [
+        lut.r[idx] + (lut.r[idx + 1u64] - lut.r[idx]) * frac,
+        lut.g[idx] + (lut.g[idx + 1u64] - lut.g[idx]) * frac,
+        lut.b[idx] + (lut.b[idx + 1u64] - lut.b[idx]) * frac,
+    ]
+}
+
+/// Unified 3D Murray-Davies CMYK color separation LUT (trilinearly interpolated).
+/// Replaces both photo::process_lut (33^3) and processes::cmyk::cmyk_separation_lut (17^3).
+pub struct CmykLut {
+    pub n: u64
+    /// Flat [C, M, Y, K] per grid point, len == n*n*n*4.
+    pub data: Vec<f32>
+}
+
+/// Parallel Murray-Davies 3D CMYK LUT builder (17^3 across all CPU cores with early convergence).
+@overflow(wrap)
+pub fn CmykLut.build_par(
+    n: u64,
+    ink_c: [f32; 3],
+    ink_m: [f32; 3],
+    ink_y: [f32; 3],
+    ink_k: [f32; 3],
+    dens_c: f32,
+    dens_m: f32,
+    dens_y: f32,
+    dens_k: f32,
+    ucr: f32,
+    black_start: f32,
+    k_gamma: f32,
+    iters: u64,
+) -> CmykLut needs { std.tasks.Tasks } {
+    let tc = pow_rgb(ink_transmittance_rgb(ink_c), dens_c)
+    let tm = pow_rgb(ink_transmittance_rgb(ink_m), dens_m)
+    let ty = pow_rgb(ink_transmittance_rgb(ink_y), dens_y)
+    let tk = pow_rgb(ink_transmittance_rgb(ink_k), dens_k)
+
+    let total = n * n * n
+    let data = Vec.filled<f32>(total * 4u64, 0.0f32)
+    let k_scale = (0.35f32 + 0.65f32 * clamp_f32(ucr, 0.0f32, 1.0f32)).to_f64()
+    let bs = clamp_f32(black_start, 0.0f32, 0.95f32).to_f64()
+    let kg = k_gamma.to_f64()
+    let inv_n = 1.0 / (n - 1u64).to_f64()
+    let slice_elems = n * n * 4u64
+
+    std.tasks.par_for_chunks_mut(mut data, slice_elems) { ir, mut chunk =>
+        let sr = (ir.to_f64() * inv_n).to_f32()
+        let lr = max_f64(srgb_to_linear_val(sr).to_f64(), 1e-4)
+        for ig in 0..n {
+            let sg = (ig.to_f64() * inv_n).to_f32()
+            let lg = max_f64(srgb_to_linear_val(sg).to_f64(), 1e-4)
+            for ib in 0..n {
+                let sb = (ib.to_f64() * inv_n).to_f32()
+                let lb = max_f64(srgb_to_linear_val(sb).to_f64(), 1e-4)
+
+                let max_l = max_f64(lr, max_f64(lg, lb))
+                let dark = 1.0 - max_l.pow(1.0 / 2.2)
+                let k_raw = clamp_f64((dark - bs) / max_f64(1.0 - bs, 1e-4), 0.0, 1.0)
+                let k = clamp_f64(k_raw.pow(kg) * k_scale, 0.0, 0.98)
+
+                let rk0 = 1.0 - k * (1.0 - tk[0])
+                let rk1 = 1.0 - k * (1.0 - tk[1])
+                let rk2 = 1.0 - k * (1.0 - tk[2])
+                let t0 = clamp_f64(lr / max_f64(rk0, 1e-4), 1e-4, 1.0)
+                let t1 = clamp_f64(lg / max_f64(rk1, 1e-4), 1e-4, 1.0)
+                let t2 = clamp_f64(lb / max_f64(rk2, 1e-4), 1e-4, 1.0)
+                // Work directly in natural log (identical optimum, avoids / ln10)
+                let dt0 = -(t0.ln())
+                let dt1 = -(t1.ln())
+                let dt2 = -(t2.ln())
+
+                let c = clamp_f64(1.0 - t0.pow(1.0 / 2.2), 0.0, 1.0)
+                let m = clamp_f64(1.0 - t1.pow(1.0 / 2.2), 0.0, 1.0)
+                let y = clamp_f64(1.0 - t2.pow(1.0 / 2.2), 0.0, 1.0)
+                let ac0 = 1.0 - tc[0]; let ac1 = 1.0 - tc[1]; let ac2 = 1.0 - tc[2]
+                let am0 = 1.0 - tm[0]; let am1 = 1.0 - tm[1]; let am2 = 1.0 - tm[2]
+                let ay0 = 1.0 - ty[0]; let ay1 = 1.0 - ty[1]; let ay2 = 1.0 - ty[2]
+
+                for _ in 0..iters {
+                    let fc0 = max_f64(1.0 - c * ac0, 1e-6)
+                    let fc1 = max_f64(1.0 - c * ac1, 1e-6)
+                    let fc2 = max_f64(1.0 - c * ac2, 1e-6)
+                    let fm0 = max_f64(1.0 - m * am0, 1e-6)
+                    let fm1 = max_f64(1.0 - m * am1, 1e-6)
+                    let fm2 = max_f64(1.0 - m * am2, 1e-6)
+                    let fy0 = max_f64(1.0 - y * ay0, 1e-6)
+                    let fy1 = max_f64(1.0 - y * ay1, 1e-6)
+                    let fy2 = max_f64(1.0 - y * ay2, 1e-6)
+
+                    let r0 = dt0 + (fc0 * fm0 * fy0).ln()
+                    let r1 = dt1 + (fc1 * fm1 * fy1).ln()
+                    let r2 = dt2 + (fc2 * fm2 * fy2).ln()
+
+                    let j00 = ac0 / fc0; let j10 = ac1 / fc1; let j20 = ac2 / fc2
+                    let j01 = am0 / fm0; let j11 = am1 / fm1; let j21 = am2 / fm2
+                    let j02 = ay0 / fy0; let j12 = ay1 / fy1; let j22 = ay2 / fy2
+
+                    let damp = 1e-3
+                    let h = [
+                        [j00*j00 + j10*j10 + j20*j20 + damp, j00*j01 + j10*j11 + j20*j21,        j00*j02 + j10*j12 + j20*j22],
+                        [j01*j00 + j11*j10 + j21*j20,        j01*j01 + j11*j11 + j21*j21 + damp, j01*j02 + j11*j12 + j21*j22],
+                        [j02*j00 + j12*j10 + j22*j20,        j02*j01 + j12*j11 + j22*j21,        j02*j02 + j12*j12 + j22*j22 + damp],
+                    ]
+                    let g = [
+                        j00*r0 + j10*r1 + j20*r2,
+                        j01*r0 + j11*r1 + j21*r2,
+                        j02*r0 + j12*r1 + j22*r2,
+                    ]
+                    let step = match solve_3x3(h, g) {
+                        .Some(s) => s
+                        .None => [g[0] / h[0][0], g[1] / h[1][1], g[2] / h[2][2]]
+                    }
+                    let nc = clamp_f64(c + 0.8 * step[0], 0.0, 1.0)
+                    let nm = clamp_f64(m + 0.8 * step[1], 0.0, 1.0)
+                    let ny = clamp_f64(y + 0.8 * step[2], 0.0, 1.0)
+                    let delta = (nc - c).abs() + (nm - m).abs() + (ny - y).abs()
+                    c = nc; m = nm; y = ny
+                    if delta < 1e-5 { break }
+                }
+
+                let idx = (ig * n + ib) * 4u64
+                chunk[idx] = c.to_f32()
+                chunk[idx + 1u64] = m.to_f32()
+                chunk[idx + 2u64] = y.to_f32()
+                chunk[idx + 3u64] = k.to_f32()
+            }
+        }
+    }
+
+    CmykLut { n, data }
+}
+
+pub fn CmykLut.build(
+    n: u64,
+    ink_c: [f32; 3],
+    ink_m: [f32; 3],
+    ink_y: [f32; 3],
+    ink_k: [f32; 3],
+    dens_c: f32,
+    dens_m: f32,
+    dens_y: f32,
+    dens_k: f32,
+    ucr: f32,
+    black_start: f32,
+    k_gamma: f32,
+    iters: u64,
+) -> CmykLut {
+    let tc = pow_rgb(ink_transmittance_rgb(ink_c), dens_c)
+    let tm = pow_rgb(ink_transmittance_rgb(ink_m), dens_m)
+    let ty = pow_rgb(ink_transmittance_rgb(ink_y), dens_y)
+    let tk = pow_rgb(ink_transmittance_rgb(ink_k), dens_k)
+
+    let total = n * n * n
+    let data = Vec.filled<f32>(total * 4u64, 0.0f32)
+    let k_scale = (0.35f32 + 0.65f32 * clamp_f32(ucr, 0.0f32, 1.0f32)).to_f64()
+    let bs = clamp_f32(black_start, 0.0f32, 0.95f32).to_f64()
+    let kg = k_gamma.to_f64()
+    let inv_n = 1.0 / (n - 1u64).to_f64()
+
+    for ir in 0..n {
+        let sr = (ir.to_f64() * inv_n).to_f32()
+        let lr = max_f64(srgb_to_linear_val(sr).to_f64(), 1e-4)
+        for ig in 0..n {
+            let sg = (ig.to_f64() * inv_n).to_f32()
+            let lg = max_f64(srgb_to_linear_val(sg).to_f64(), 1e-4)
+            for ib in 0..n {
+                let sb = (ib.to_f64() * inv_n).to_f32()
+                let lb = max_f64(srgb_to_linear_val(sb).to_f64(), 1e-4)
+
+                let max_l = max_f64(lr, max_f64(lg, lb))
+                let dark = 1.0 - max_l.pow(1.0 / 2.2)
+                let k_raw = clamp_f64((dark - bs) / max_f64(1.0 - bs, 1e-4), 0.0, 1.0)
+                let k = clamp_f64(k_raw.pow(kg) * k_scale, 0.0, 0.98)
+
+                // Remaining reflectance target after K plate
+                let rk0 = 1.0 - k * (1.0 - tk[0])
+                let rk1 = 1.0 - k * (1.0 - tk[1])
+                let rk2 = 1.0 - k * (1.0 - tk[2])
+                let target = [
+                    clamp_f64(lr / max_f64(rk0, 1e-4), 1e-4, 1.0),
+                    clamp_f64(lg / max_f64(rk1, 1e-4), 1e-4, 1.0),
+                    clamp_f64(lb / max_f64(rk2, 1e-4), 1e-4, 1.0),
+                ]
+                let dt = [-(target[0].log10()), -(target[1].log10()), -(target[2].log10())]
+
+                let c = clamp_f64(1.0 - target[0].pow(1.0 / 2.2), 0.0, 1.0)
+                let m = clamp_f64(1.0 - target[1].pow(1.0 / 2.2), 0.0, 1.0)
+                let y = clamp_f64(1.0 - target[2].pow(1.0 / 2.2), 0.0, 1.0)
+
+                let ln10 = 2.302585092994046
+                for _ in 0..iters {
+                    let fc = [1.0 - c * (1.0 - tc[0]), 1.0 - c * (1.0 - tc[1]), 1.0 - c * (1.0 - tc[2])]
+                    let fm = [1.0 - m * (1.0 - tm[0]), 1.0 - m * (1.0 - tm[1]), 1.0 - m * (1.0 - tm[2])]
+                    let fy = [1.0 - y * (1.0 - ty[0]), 1.0 - y * (1.0 - ty[1]), 1.0 - y * (1.0 - ty[2])]
+
+                    let pred = [
+                        max_f64(fc[0] * fm[0] * fy[0], 1e-6),
+                        max_f64(fc[1] * fm[1] * fy[1], 1e-6),
+                        max_f64(fc[2] * fm[2] * fy[2], 1e-6),
+                    ]
+                    let res = [
+                        dt[0] + pred[0].log10(),
+                        dt[1] + pred[1].log10(),
+                        dt[2] + pred[2].log10(),
+                    ]
+                    // Jacobian d(-log10(pred_i))/d(c,m,y)
+                    let j00 = (1.0 - tc[0]) / (max_f64(fc[0], 1e-6) * ln10)
+                    let j10 = (1.0 - tc[1]) / (max_f64(fc[1], 1e-6) * ln10)
+                    let j20 = (1.0 - tc[2]) / (max_f64(fc[2], 1e-6) * ln10)
+
+                    let j01 = (1.0 - tm[0]) / (max_f64(fm[0], 1e-6) * ln10)
+                    let j11 = (1.0 - tm[1]) / (max_f64(fm[1], 1e-6) * ln10)
+                    let j21 = (1.0 - tm[2]) / (max_f64(fm[2], 1e-6) * ln10)
+
+                    let j02 = (1.0 - ty[0]) / (max_f64(fy[0], 1e-6) * ln10)
+                    let j12 = (1.0 - ty[1]) / (max_f64(fy[1], 1e-6) * ln10)
+                    let j22 = (1.0 - ty[2]) / (max_f64(fy[2], 1e-6) * ln10)
+
+                    let damp = 1e-3
+                    let h = [
+                        [j00*j00 + j10*j10 + j20*j20 + damp, j00*j01 + j10*j11 + j20*j21,        j00*j02 + j10*j12 + j20*j22],
+                        [j01*j00 + j11*j10 + j21*j20,        j01*j01 + j11*j11 + j21*j21 + damp, j01*j02 + j11*j12 + j21*j22],
+                        [j02*j00 + j12*j10 + j22*j20,        j02*j01 + j12*j11 + j22*j21,        j02*j02 + j12*j12 + j22*j22 + damp],
+                    ]
+                    let g = [
+                        j00*res[0] + j10*res[1] + j20*res[2],
+                        j01*res[0] + j11*res[1] + j21*res[2],
+                        j02*res[0] + j12*res[1] + j22*res[2],
+                    ]
+                    let step = match solve_3x3(h, g) {
+                        .Some(s) => s
+                        .None => [g[0] / h[0][0], g[1] / h[1][1], g[2] / h[2][2]]
+                    }
+                    c = clamp_f64(c + 0.8 * step[0], 0.0, 1.0)
+                    m = clamp_f64(m + 0.8 * step[1], 0.0, 1.0)
+                    y = clamp_f64(y + 0.8 * step[2], 0.0, 1.0)
+                }
+
+                let idx = ((ir * n + ig) * n + ib) * 4u64
+                data[idx] = c.to_f32()
+                data[idx + 1u64] = m.to_f32()
+                data[idx + 2u64] = y.to_f32()
+                data[idx + 3u64] = k.to_f32()
+            }
+        }
+    }
+
+    CmykLut { n, data }
+}
+
+priv fn pow_rgb(t: [f32; 3], d: f32) -> [f64; 3] {
+    [
+        clamp_f32(t[0], 1e-3f32, 1.0f32).pow(d).to_f64(),
+        clamp_f32(t[1], 1e-3f32, 1.0f32).pow(d).to_f64(),
+        clamp_f32(t[2], 1e-3f32, 1.0f32).pow(d).to_f64(),
+    ]
+}
+
+@overflow(wrap)
+@inline
+pub fn CmykLut.sample(lut: CmykLut, sr: f32, sg: f32, sb: f32) -> [f32; 4] {
+    let n = lut.n
+    let nm1 = (n - 1u64).to_f32()
+    let fr = clamp_f32(sr, 0.0f32, 1.0f32) * nm1
+    let fg = clamp_f32(sg, 0.0f32, 1.0f32) * nm1
+    let fb = clamp_f32(sb, 0.0f32, 1.0f32) * nm1
+
+    let r0 = min_u64(fr.floor().to_u64(), n - 1u64)
+    let g0 = min_u64(fg.floor().to_u64(), n - 1u64)
+    let b0 = min_u64(fb.floor().to_u64(), n - 1u64)
+    let r1 = min_u64(r0 + 1u64, n - 1u64)
+    let g1 = min_u64(g0 + 1u64, n - 1u64)
+    let b1 = min_u64(b0 + 1u64, n - 1u64)
+
+    let tr = fr - r0.to_f32()
+    let tg = fg - g0.to_f32()
+    let tb = fb - b0.to_f32()
+
+    let i000 = ((r0 * n + g0) * n + b0) * 4u64
+    let i001 = ((r0 * n + g0) * n + b1) * 4u64
+    let i010 = ((r0 * n + g1) * n + b0) * 4u64
+    let i011 = ((r0 * n + g1) * n + b1) * 4u64
+    let i100 = ((r1 * n + g0) * n + b0) * 4u64
+    let i101 = ((r1 * n + g0) * n + b1) * 4u64
+    let i110 = ((r1 * n + g1) * n + b0) * 4u64
+    let i111 = ((r1 * n + g1) * n + b1) * 4u64
+
+    let out: [f32; 4] = [0.0f32, 0.0f32, 0.0f32, 0.0f32]
+    for ch in 0..4u64 {
+        let c00 = lut.data[i000 + ch] * (1.0f32 - tb) + lut.data[i001 + ch] * tb
+        let c01 = lut.data[i010 + ch] * (1.0f32 - tb) + lut.data[i011 + ch] * tb
+        let c10 = lut.data[i100 + ch] * (1.0f32 - tb) + lut.data[i101 + ch] * tb
+        let c11 = lut.data[i110 + ch] * (1.0f32 - tb) + lut.data[i111 + ch] * tb
+        let c0 = c00 * (1.0f32 - tg) + c01 * tg
+        let c1 = c10 * (1.0f32 - tg) + c11 * tg
+        out[ch] = c0 * (1.0f32 - tr) + c1 * tr
+    }
+    out
+}
+
+/// Parse `#rrggbb`, `rrggbb`, `#rgb`, `rgb`, or `[r, g, b]` / `r,g,b` (0..1 or 0..255).
+pub fn parse_color_spec(raw: str) -> [f32; 3] fails { PapelError } {
+    let s = raw.trim()
+    if s.is_empty() {
+        fail err("empty color specification")
+    }
+    // Strip optional outer quotes
+    if s.len() >= 2u64 {
+        let first = s.byte(0u64)
+        let last = s.byte(s.len() - 1u64)
+        if (first == 34u8 && last == 34u8) || (first == 39u8 && last == 39u8) {
+            s = s[1..s.len() - 1u64].trim()
+        }
+    }
+    if s.contains(",") {
+        let inner = s
+        if inner.starts_with("[") && inner.ends_with("]") {
+            inner = inner[1..inner.len() - 1u64].trim()
+        }
+        let parts = inner.split(",")
+        if parts.len() != 3u64 {
+            fail err("invalid RGB color '$raw': expected 3 comma-separated components")
+        }
+        let r = parse_f64_str(parts[0].trim())?
+        let g = parse_f64_str(parts[1].trim())?
+        let b = parse_f64_str(parts[2].trim())?
+        let scale = if r > 1.0 || g > 1.0 || b > 1.0 { 1.0 / 255.0 } else { 1.0 }
+        return [
+            clamp_f32((r * scale).to_f32(), 0.0f32, 1.0f32),
+            clamp_f32((g * scale).to_f32(), 0.0f32, 1.0f32),
+            clamp_f32((b * scale).to_f32(), 0.0f32, 1.0f32),
+        ]
+    }
+    let hex = if s.starts_with("#") { s[1..s.len()].clone() } else { s }
+    if hex.len() == 3u64 {
+        let r = parse_hex_digit(hex.byte(0u64))?
+        let g = parse_hex_digit(hex.byte(1u64))?
+        let b = parse_hex_digit(hex.byte(2u64))?
+        return [
+            ((r * 17u64).to_f32()) / 255.0f32,
+            ((g * 17u64).to_f32()) / 255.0f32,
+            ((b * 17u64).to_f32()) / 255.0f32,
+        ]
+    }
+    if hex.len() == 6u64 {
+        let r = parse_hex_byte(hex.byte(0u64), hex.byte(1u64))?
+        let g = parse_hex_byte(hex.byte(2u64), hex.byte(3u64))?
+        let b = parse_hex_byte(hex.byte(4u64), hex.byte(5u64))?
+        return [r.to_f32() / 255.0f32, g.to_f32() / 255.0f32, b.to_f32() / 255.0f32]
+    }
+    fail err("invalid color '$raw' (expected #rrggbb, #rgb, or r,g,b)")
+}
+
+pub fn format_hex(rgb: [f32; 3]) -> str {
+    let r = (clamp_f32(rgb[0], 0.0f32, 1.0f32) * 255.0f32).round().to_u64()
+    let g = (clamp_f32(rgb[1], 0.0f32, 1.0f32) * 255.0f32).round().to_u64()
+    let b = (clamp_f32(rgb[2], 0.0f32, 1.0f32) * 255.0f32).round().to_u64()
+    let out = std.bytes.Bytes.with_capacity(7u64)
+    out.push_byte(35u8) // '#'
+    push_hex_byte(mut out, r)
+    push_hex_byte(mut out, g)
+    push_hex_byte(mut out, b)
+    try { out.to_str()? } catch { _ => "#000000" }
+}
+
+pub fn push_hex_byte(mut out: std.bytes.Bytes, v: u64) {
+    let hex: [u8] = "0123456789abcdef"
+    out.push_byte(hex[(v >> 4u64) & 15u64])
+    out.push_byte(hex[v & 15u64])
+}
+
+priv fn parse_hex_digit(b: u8) -> u64 fails { PapelError } {
+    if b >= 48u8 && b <= 57u8 { return (b - 48u8).to_u64() }
+    if b >= 65u8 && b <= 70u8 { return (b - 55u8).to_u64() }
+    if b >= 97u8 && b <= 102u8 { return (b - 87u8).to_u64() }
+    fail err("invalid hex digit")
+}
+
+priv fn parse_hex_byte(hi: u8, lo: u8) -> u64 fails { PapelError } {
+    (parse_hex_digit(hi)? << 4u64) | parse_hex_digit(lo)?
+}
+
+pub fn parse_f64_str(s: str) -> f64 fails { PapelError } {
+    try { std.num.parse_f64(s)? } catch { _ => fail err("invalid float '$s'") }
+}
+
+pub fn parse_i64_str(s: str) -> i64 fails { PapelError } {
+    try { std.num.parse_i64(s)? } catch { _ => fail err("invalid integer '$s'") }
+}
+
+pub fn parse_u64_str(s: str) -> u64 fails { PapelError } {
+    try { std.num.parse_u64(s)? } catch { _ => fail err("invalid unsigned integer '$s'") }
+}
+
+test "color parsing and transmittance lut" {
+    let c = parse_color_spec("#c83228")?
+    assert (c[0] - 200.0f32 / 255.0f32).abs() < 1e-4f32
+    assert format_hex(c) == "#c83228"
+    let c2 = parse_color_spec("[200, 50, 40]")?
+    assert (c2[0] - c[0]).abs() < 1e-4f32
+    let lut = InkTransmittanceLut.from_srgb([0.08f32, 0.08f32, 0.08f32])
+    let v0 = lut.eval(0.0f32)
+    assert (v0[0] - 1.0f32).abs() < 1e-4f32
+    let v1 = lut.eval(1.0f32)
+    assert v1[0] < 0.05f32
+}

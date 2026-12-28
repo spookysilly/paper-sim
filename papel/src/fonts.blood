@@ -1,0 +1,291 @@
+namespace papel
+
+// ============================================================================
+// Pure-Blood FIPS 180-4 SHA-256 & Pinned Font Cache Manager
+// ============================================================================
+
+const SHA256_K: [u32; 64] = [
+    0x428a2f98u32, 0x71374491u32, 0xb5c0fbcfu32, 0xe9b5dba5u32, 0x3956c25bu32, 0x59f111f1u32, 0x923f82a4u32, 0xab1c5ed5u32,
+    0xd807aa98u32, 0x12835b01u32, 0x243185beu32, 0x550c7dc3u32, 0x72be5d74u32, 0x80deb1feu32, 0x9bdc06a7u32, 0xc19bf174u32,
+    0xe49b69c1u32, 0xefbe4786u32, 0x0fc19dc6u32, 0x240ca1ccu32, 0x2de92c6fu32, 0x4a7484aau32, 0x5cb0a9dcu32, 0x76f988dau32,
+    0x983e5152u32, 0xa831c66du32, 0xb00327c8u32, 0xbf597fc7u32, 0xc6e00bf3u32, 0xd5a79147u32, 0x06ca6351u32, 0x14292967u32,
+    0x27b70a85u32, 0x2e1b2138u32, 0x4d2c6dfcu32, 0x53380d13u32, 0x650a7354u32, 0x766a0abbu32, 0x81c2c92eu32, 0x92722c85u32,
+    0xa2bfe8a1u32, 0xa81a664bu32, 0xc24b8b70u32, 0xc76c51a3u32, 0xd192e819u32, 0xd6990624u32, 0xf40e3585u32, 0x106aa070u32,
+    0x19a4c116u32, 0x1e376c08u32, 0x2748774cu32, 0x34b0bcb5u32, 0x391c0cb3u32, 0x4ed8aa4au32, 0x5b9cca4fu32, 0x682e6ff3u32,
+    0x748f82eeu32, 0x78a5636fu32, 0x84c87814u32, 0x8cc70208u32, 0x90befffau32, 0xa4506cebu32, 0xbef9a3f7u32, 0xc67178f2u32,
+]
+
+@overflow(wrap)
+@inline
+priv fn rotr32(x: u32, n: u32) -> u32 {
+    (x >> n) | (x << (32u32 - n))
+}
+
+@overflow(wrap)
+priv fn sha256_compress(mut st: [u32; 8], block: [u8], off: u64) {
+    let w: [u32; 64] = [0u32; 64]
+    for i in 0..16u64 {
+        let o = off + i * 4u64
+        w[i] = (block[o].to_u32() << 24u32)
+            | (block[o + 1u64].to_u32() << 16u32)
+            | (block[o + 2u64].to_u32() << 8u32)
+            | block[o + 3u64].to_u32()
+    }
+    for i in 16..64u64 {
+        let s0 = rotr32(w[i - 15u64], 7u32) ^ rotr32(w[i - 15u64], 18u32) ^ (w[i - 15u64] >> 3u32)
+        let s1 = rotr32(w[i - 2u64], 17u32) ^ rotr32(w[i - 2u64], 19u32) ^ (w[i - 2u64] >> 10u32)
+        w[i] = w[i - 16u64] + s0 + w[i - 7u64] + s1
+    }
+    let a = st[0]; let b = st[1]; let c = st[2]; let d = st[3]
+    let e = st[4]; let f = st[5]; let g = st[6]; let h = st[7]
+    for i in 0..64u64 {
+        let s1 = rotr32(e, 6u32) ^ rotr32(e, 11u32) ^ rotr32(e, 25u32)
+        let ch = (e & f) ^ ((e ^ 0xffffffffu32) & g)
+        let t1 = h + s1 + ch + SHA256_K[i] + w[i]
+        let s0 = rotr32(a, 2u32) ^ rotr32(a, 13u32) ^ rotr32(a, 22u32)
+        let maj = (a & b) ^ (a & c) ^ (b & c)
+        let t2 = s0 + maj
+        h = g; g = f; f = e; e = d + t1
+        d = c; c = b; b = a; a = t1 + t2
+    }
+    st[0] = st[0] + a; st[1] = st[1] + b; st[2] = st[2] + c; st[3] = st[3] + d
+    st[4] = st[4] + e; st[5] = st[5] + f; st[6] = st[6] + g; st[7] = st[7] + h
+}
+
+pub fn sha256_hex(bytes: [u8]) -> str {
+    let st: [u32; 8] = [
+        0x6a09e667u32, 0xbb67ae85u32, 0x3c6ef372u32, 0xa54ff53au32,
+        0x510e527fu32, 0x9b05688cu32, 0x1f83d9abu32, 0x5be0cd19u32,
+    ]
+    let n = bytes.len()
+    let full = (n / 64u64) * 64u64
+    let pos: u64 = 0u64
+    while pos < full {
+        sha256_compress(mut st, bytes, pos)
+        pos = pos + 64u64
+    }
+    let tail = Vec.with_capacity<u8>(128u64)
+    for i in full..n { tail.push(bytes[i]) }
+    tail.push(0x80u8)
+    while (tail.len() % 64u64) != 56u64 { tail.push(0u8) }
+    let bits = n * 8u64
+    for s in 0..8u64 {
+        let shift = (7u64 - s) * 8u64
+        tail.push(((bits >> shift) & 0xffu64).to_u8())
+    }
+    let tp: u64 = 0u64
+    while tp < tail.len() {
+        sha256_compress(mut st, tail, tp)
+        tp = tp + 64u64
+    }
+    let out = std.bytes.Bytes.with_capacity(64u64)
+    for word in st {
+        push_hex_byte(mut out, ((word >> 24u32) & 0xffu32).to_u64())
+        push_hex_byte(mut out, ((word >> 16u32) & 0xffu32).to_u64())
+        push_hex_byte(mut out, ((word >> 8u32) & 0xffu32).to_u64())
+        push_hex_byte(mut out, (word & 0xffu32).to_u64())
+    }
+    try { out.to_str()? } catch { _ => "" }
+}
+
+pub struct FontPinEntry {
+    pub key: str
+    pub repo_dir: str
+    pub filename: str
+    pub expected_sha256: str
+}
+
+pub struct FontPins {
+    pub repo: str
+    pub commit: str
+    pub entries: Vec<FontPinEntry>
+}
+
+pub fn load_font_pins() -> FontPins needs { std.sys.Env, std.sys.Fs } fails { PapelError } {
+    let p = std.path.join(data_dir(), "font-pins.json")
+    let text = read_text_file(p)?
+    let d = parse_json_val(text)?
+    let repo = d.get_str_or("repo", "https://github.com/google/fonts")
+    let commit = d.get_str_or("commit", "")
+    let entries: Vec<FontPinEntry> = []
+    if d.get_view("sha256") is .Some(.Map(m)) {
+        m.for_each { k, v =>
+            let ks = k.clone()
+            let low = ascii_lower(ks)
+            if low.ends_with(".ttf") || low.ends_with(".otf") {
+                let expected = v.as_str_owned() ?? ""
+                let slash: Option<u64> = try { Option.Some(ks.find("/")?) } catch { _ => Option.None }
+                let (rdir, fname) = match slash {
+                    .Some(i) => (ks[0..i].clone(), ks[i + 1u64..ks.len()].clone())
+                    .None => ("", ks.clone())
+                }
+                entries.push(FontPinEntry { key: ks, repo_dir: rdir, filename: fname, expected_sha256: expected })
+            }
+        }
+    }
+    entries.sort_by { (a: FontPinEntry, b: FontPinEntry) -> std.Ordering => a.key.cmp(b.key) }
+    FontPins { repo, commit, entries }
+}
+
+pub fn primary_font_cache_dir() -> str needs { std.sys.Env } {
+    let dirs = font_cache_dirs()
+    if dirs.is_empty() { ".cache/papel/fonts" } else { dirs[0].clone() }
+}
+
+pub fn check_fonts_report() -> (DynVal, bool) needs { std.sys.Env, std.sys.Fs } fails { PapelError } {
+    let pins = load_font_pins()?
+    let dirs = font_cache_dirs()
+    let primary = primary_font_cache_dir()
+    let ok_n: u64 = 0u64
+    let miss_n: u64 = 0u64
+    let mis_n: u64 = 0u64
+    let fonts_arr: Vec<DynVal> = []
+    let probs_arr: Vec<DynVal> = []
+
+    for e in pins.entries {
+        let found_path: Option<str> = .None
+        for d in dirs {
+            let cand = std.path.join(d, e.key)
+            if try { std.sys.Fs.exists(cand)? } catch { _ => false } {
+                found_path = .Some(cand)
+                break
+            }
+        }
+        let item = DynVal.empty_map()
+        item.map_insert("key", .Str(e.key.clone()))
+        item.map_insert("expected_sha256", .Str(e.expected_sha256.clone()))
+        match found_path {
+            .None => {
+                miss_n = miss_n + 1u64
+                item.map_insert("status", .Str("missing"))
+                let pr = DynVal.empty_map()
+                pr.map_insert("key", .Str(e.key.clone()))
+                pr.map_insert("status", .Str("missing"))
+                probs_arr.push(move pr)
+            }
+            .Some(fp) => {
+                let bytes = read_bytes_file(fp)?
+                let actual = sha256_hex(bytes)
+                item.map_insert("path", .Str(fp.clone()))
+                item.map_insert("actual_sha256", .Str(actual.clone()))
+                if ascii_lower(actual) == ascii_lower(e.expected_sha256) {
+                    ok_n = ok_n + 1u64
+                    item.map_insert("status", .Str("ok"))
+                } else {
+                    mis_n = mis_n + 1u64
+                    item.map_insert("status", .Str("mismatch"))
+                    let pr = DynVal.empty_map()
+                    pr.map_insert("key", .Str(e.key.clone()))
+                    pr.map_insert("status", .Str("mismatch"))
+                    pr.map_insert("expected_sha256", .Str(e.expected_sha256.clone()))
+                    pr.map_insert("actual_sha256", .Str(actual))
+                    probs_arr.push(move pr)
+                }
+            }
+        }
+        fonts_arr.push(move item)
+    }
+
+    let passed = miss_n == 0u64 && mis_n == 0u64
+    let rep = DynVal.empty_map()
+    rep.map_insert("cache_dir", .Str(primary))
+    rep.map_insert("commit", .Str(pins.commit))
+    rep.map_insert("total", .Int(pins.entries.len().to_i64()))
+    rep.map_insert("ok", .Int(ok_n.to_i64()))
+    rep.map_insert("missing", .Int(miss_n.to_i64()))
+    rep.map_insert("mismatch", .Int(mis_n.to_i64()))
+    rep.map_insert("passed", .Bool(passed))
+    rep.map_insert("fonts", .Seq(fonts_arr))
+    rep.map_insert("problems", .Seq(probs_arr))
+    (rep, passed)
+}
+
+priv fn font_download_urls(e: FontPinEntry, commit: str) -> Vec<str> {
+    if e.repo_dir == "texgyreschola" || e.repo_dir == "texgyrebonum" || e.repo_dir == "texgyretermes" {
+        return [
+            "https://ctan.math.illinois.edu/fonts/tex-gyre/opentype/${e.filename}",
+            "https://mirrors.mit.edu/CTAN/fonts/tex-gyre/opentype/${e.filename}",
+            "https://ftp.math.utah.edu/pub/ctan/tex-archive/fonts/tex-gyre/opentype/${e.filename}",
+        ]
+    }
+    if e.repo_dir == "specialelite" {
+        return ["https://raw.githubusercontent.com/google/fonts/$commit/apache/specialelite/${e.filename}"]
+    }
+    ["https://raw.githubusercontent.com/google/fonts/$commit/ofl/${e.repo_dir}/${e.filename}"]
+}
+
+pub fn fetch_fonts_report(force: bool) -> DynVal needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { PapelError } {
+    let pins = load_font_pins()?
+    let cache_dir = primary_font_cache_dir()
+    try { std.sys.Fs.make_dir_all(cache_dir)? } catch { e => fail err("mkdir '$cache_dir': $e") }
+    let downloaded: u64 = 0u64
+    let skipped: u64 = 0u64
+
+    for e in pins.entries {
+        let dest = std.path.join(cache_dir, e.key)
+        let parent = try { std.path.parent(dest)? } catch { _ => cache_dir.clone() }
+        try { std.sys.Fs.make_dir_all(parent)? } catch { _ => () }
+
+        if !force && (try { std.sys.Fs.exists(dest)? } catch { _ => false }) {
+            let b = read_bytes_file(dest)?
+            if ascii_lower(sha256_hex(b)) == ascii_lower(e.expected_sha256) {
+                skipped = skipped + 1u64
+                continue
+            }
+        }
+        let urls = font_download_urls(e, pins.commit)
+        let part = "$dest.part"
+        let fetched_ok = false
+        for url in urls {
+            let cmd = std.sys.command("curl")
+            cmd.args = ["-g", "-fsSL", "--retry", "2", "--connect-timeout", "20", "--max-time", "90", "-A", "papel", "-o", part.clone(), url.clone()]
+            let run_ok = try { let _ = std.sys.Process.run(cmd)?; true } catch { _ => false }
+            if run_ok && (try { std.sys.Fs.exists(part)? } catch { _ => false }) {
+                let b = read_bytes_file(part)?
+                if ascii_lower(sha256_hex(b)) == ascii_lower(e.expected_sha256) {
+                    try { std.sys.Fs.rename(part, dest)? } catch { _ => () }
+                    fetched_ok = true
+                    break
+                } else {
+                    try { std.sys.Fs.remove(part)? } catch { _ => () }
+                }
+            }
+        }
+        if !fetched_ok {
+            fail err("failed to download and verify font '${e.key}'")
+        }
+        downloaded = downloaded + 1u64
+    }
+
+    let rep = DynVal.empty_map()
+    rep.map_insert("cache_dir", .Str(cache_dir))
+    rep.map_insert("total", .Int(pins.entries.len().to_i64()))
+    rep.map_insert("downloaded", .Int(downloaded.to_i64()))
+    rep.map_insert("skipped", .Int(skipped.to_i64()))
+    rep
+}
+
+pub fn export_fonts(dest_dir: str) -> u64 needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { PapelError } {
+    let _ = fetch_fonts_report(false)?
+    let pins = load_font_pins()?
+    let cache_dir = primary_font_cache_dir()
+    try { std.sys.Fs.make_dir_all(dest_dir)? } catch { e => fail err("mkdir '$dest_dir': $e") }
+    let exported: u64 = 0u64
+    for e in pins.entries {
+        let src = std.path.join(cache_dir, e.key)
+        let dst = std.path.join(dest_dir, e.filename)
+        let bytes = read_bytes_file(src)?
+        try { std.sys.Fs.write(dst, bytes)? } catch { er => fail err("write '$dst': $er") }
+        exported = exported + 1u64
+    }
+    exported
+}
+
+test "sha256 fips 180-4 test vectors and font pins" {
+    provide { std.sys.Host } {
+        assert sha256_hex(std.bytes.of_str("")) == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        assert sha256_hex(std.bytes.of_str("abc")) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        let pins = load_font_pins()?
+        assert pins.entries.len() >= 50u64
+    }
+}

@@ -1,0 +1,2236 @@
+namespace papel
+
+// ============================================================================
+// Core Image Buffers
+// ============================================================================
+
+pub struct GrayImg {
+    pub w: u64
+    pub h: u64
+    pub data: Vec<f32>
+}
+
+pub struct RgbImg {
+    pub w: u64
+    pub h: u64
+    pub data: Vec<f32>
+}
+
+@derive(Copy, Eq)
+pub enum BorderMode {
+    Reflect,
+    Wrap,
+    Nearest,
+    Constant(f32),
+}
+
+pub struct TextureBank {
+    pub patches: Vec<RgbImg>
+    pub ppmm: Option<f32>
+}
+
+pub fn GrayImg.zeros(w: u64, h: u64) -> GrayImg {
+    GrayImg { w, h, data: Vec.filled<f32>(w * h, 0.0f32) }
+}
+
+pub fn GrayImg.filled(w: u64, h: u64, v: f32) -> GrayImg {
+    GrayImg { w, h, data: Vec.filled<f32>(w * h, v) }
+}
+
+@inline
+pub fn GrayImg.get(img: GrayImg, x: u64, y: u64) -> f32 {
+    img.data[y * img.w + x]
+}
+
+@inline
+pub fn GrayImg.set(mut img: GrayImg, x: u64, y: u64, v: f32) {
+    img.data[y * img.w + x] = v
+}
+
+@inline
+pub fn GrayImg.get_clamped(img: GrayImg, x: i64, y: i64) -> f32 {
+    if img.w == 0u64 || img.h == 0u64 { return 0.0f32 }
+    let cx = clamp_i64(x, 0i64, img.w.to_i64() - 1i64).to_u64()
+    let cy = clamp_i64(y, 0i64, img.h.to_i64() - 1i64).to_u64()
+    img.data[cy * img.w + cx]
+}
+
+pub fn GrayImg.any_nonzero(img: GrayImg) -> bool {
+    for v in img.data {
+        if v != 0.0f32 { return true }
+    }
+    false
+}
+
+@overflow(wrap)
+pub fn GrayImg.mean_f64(img: GrayImg) -> f64 {
+    let n = img.data.len()
+    if n == 0u64 { return 0.0 }
+    let xs: [f32] = img.data.view_of()
+    let vacc = std.simd.f32x4.splat(0.0f32)
+    let i: u64 = 0u64
+    let sum = 0.0
+    // Accumulate in blocks of 4096 floats into f64 to keep exact precision with SIMD speed
+    while i + 4u64 <= n {
+        let end = min_u64(i + 4096u64, n - (n % 4u64))
+        vacc = std.simd.f32x4.splat(0.0f32)
+        while i < end {
+            vacc = std.simd.f32x4.add(vacc, std.simd.f32x4.load_slice(xs, i))
+            i = i + 4u64
+        }
+        sum = sum + std.simd.f32x4.reduce_add(vacc).to_f64()
+    }
+    while i < n {
+        sum = sum + xs[i].to_f64()
+        i = i + 1u64
+    }
+    sum / n.to_f64()
+}
+
+@overflow(wrap)
+pub fn GrayImg.mean_std_f64(img: GrayImg) -> (f64, f64) {
+    let n = img.data.len()
+    if n == 0u64 { return (0.0, 0.0) }
+    let m = img.mean_f64()
+    let mf = m.to_f32()
+    let xs: [f32] = img.data.view_of()
+    let vm = std.simd.f32x4.splat(mf)
+    let i: u64 = 0u64
+    let acc = 0.0
+    while i + 4u64 <= n {
+        let end = min_u64(i + 4096u64, n - (n % 4u64))
+        let vacc = std.simd.f32x4.splat(0.0f32)
+        while i < end {
+            let d = std.simd.f32x4.load_slice(xs, i) - vm
+            vacc = std.simd.f32x4.fma(d, d, vacc)
+            i = i + 4u64
+        }
+        acc = acc + std.simd.f32x4.reduce_add(vacc).to_f64()
+    }
+    while i < n {
+        let d = xs[i].to_f64() - m
+        acc = acc + d * d
+        i = i + 1u64
+    }
+    (m, (acc / n.to_f64()).sqrt())
+}
+
+pub fn GrayImg.std_f64(img: GrayImg) -> f64 {
+    img.mean_std_f64().1
+}
+
+pub fn GrayImg.min_val(img: GrayImg) -> f32 {
+    if img.data.is_empty() { return 0.0f32 }
+    let best = img.data[0]
+    for v in img.data {
+        if v < best { best = v }
+    }
+    best
+}
+
+pub fn GrayImg.max_val(img: GrayImg) -> f32 {
+    if img.data.is_empty() { return 0.0f32 }
+    let best = img.data[0]
+    for v in img.data {
+        if v > best { best = v }
+    }
+    best
+}
+
+pub fn RgbImg.zeros(w: u64, h: u64) -> RgbImg {
+    RgbImg { w, h, data: Vec.filled<f32>(w * h * 3u64, 0.0f32) }
+}
+
+pub fn RgbImg.filled(w: u64, h: u64, rgb: [f32; 3]) -> RgbImg {
+    let n = w * h
+    let data = Vec.with_capacity<f32>(n * 3u64)
+    for _ in 0..n {
+        data.push(rgb[0])
+        data.push(rgb[1])
+        data.push(rgb[2])
+    }
+    RgbImg { w, h, data }
+}
+
+@inline
+pub fn RgbImg.get(img: RgbImg, x: u64, y: u64) -> [f32; 3] {
+    let i = (y * img.w + x) * 3u64
+    [img.data[i], img.data[i + 1u64], img.data[i + 2u64]]
+}
+
+@inline
+pub fn RgbImg.set(mut img: RgbImg, x: u64, y: u64, rgb: [f32; 3]) {
+    let i = (y * img.w + x) * 3u64
+    img.data[i] = rgb[0]
+    img.data[i + 1u64] = rgb[1]
+    img.data[i + 2u64] = rgb[2]
+}
+
+@overflow(wrap)
+pub fn RgbImg.channel(img: RgbImg, c: u64) -> GrayImg {
+    let n = img.w * img.h
+    let out = Vec.filled<f32>(n, 0.0f32)
+    let src: [f32] = img.data.view_of()
+    for i in 0..n {
+        out[i] = src[i * 3u64 + c]
+    }
+    GrayImg { w: img.w, h: img.h, data: out }
+}
+
+@overflow(wrap)
+pub fn RgbImg.from_channels(r: GrayImg, g: GrayImg, b: GrayImg) -> RgbImg {
+    let n = r.w * r.h
+    let data = Vec.filled<f32>(n * 3u64, 0.0f32)
+    let rd: [f32] = r.data.view_of()
+    let gd: [f32] = g.data.view_of()
+    let bd: [f32] = b.data.view_of()
+    for i in 0..n {
+        let j = i * 3u64
+        data[j] = rd[i]
+        data[j + 1u64] = gd[i]
+        data[j + 2u64] = bd[i]
+    }
+    RgbImg { w: r.w, h: r.h, data }
+}
+
+@overflow(wrap)
+pub fn rgb_to_luminance(img: RgbImg) -> GrayImg {
+    let n = img.w * img.h
+    let out = Vec.filled<f32>(n, 0.0f32)
+    let src: [f32] = img.data.view_of()
+    for i in 0..n {
+        let j = i * 3u64
+        out[i] = luminance_rgb(src[j], src[j + 1u64], src[j + 2u64])
+    }
+    GrayImg { w: img.w, h: img.h, data: out }
+}
+
+@overflow(wrap)
+pub fn srgb_to_linear_img(img: RgbImg) -> RgbImg {
+    let n = img.data.len()
+    let data = Vec.filled<f32>(n, 0.0f32)
+    let src: [f32] = img.data.view_of()
+    for i in 0..n {
+        data[i] = srgb_to_linear_val(src[i])
+    }
+    RgbImg { w: img.w, h: img.h, data }
+}
+
+@overflow(wrap)
+pub fn linear_to_srgb_img(img: RgbImg) -> RgbImg {
+    let lut = LinearToSrgbLut.new()
+    let n = img.data.len()
+    let data = Vec.filled<f32>(n, 0.0f32)
+    let src: [f32] = img.data.view_of()
+    for i in 0..n {
+        data[i] = lut.lookup(src[i])
+    }
+    RgbImg { w: img.w, h: img.h, data }
+}
+
+// ============================================================================
+// Border Indexing & Tiled Transpose
+// ============================================================================
+
+/// Half-sample symmetric reflection (scipy.ndimage `reflect`: d c b a | a b c d | d c b a).
+@inline
+pub fn reflect_index(idx: i64, n: u64) -> u64 {
+    if n <= 1u64 { return 0u64 }
+    let ni = n.to_i64()
+    let period = 2i64 * ni
+    let m = idx % period
+    if m < 0i64 { m = m + period }
+    if m >= ni {
+        (period - 1i64 - m).to_u64()
+    } else {
+        m.to_u64()
+    }
+}
+
+/// Non-repeating reflection (numpy.pad `reflect`: c b | a b c | b a).
+@inline
+pub fn numpy_reflect_index(idx: i64, n: u64) -> u64 {
+    if n <= 1u64 { return 0u64 }
+    let ni = n.to_i64()
+    let period = 2i64 * (ni - 1i64)
+    let m = idx % period
+    if m < 0i64 { m = m + period }
+    if m >= ni {
+        (period - m).to_u64()
+    } else {
+        m.to_u64()
+    }
+}
+
+@inline
+pub fn wrap_index(idx: i64, n: u64) -> u64 {
+    if n <= 1u64 { return 0u64 }
+    let ni = n.to_i64()
+    let m = idx % ni
+    if m < 0i64 { (m + ni).to_u64() } else { m.to_u64() }
+}
+
+@inline
+priv fn sample_1d(src: [f32], offset: u64, n: u64, idx: i64, mode: BorderMode) -> f32 {
+    if idx >= 0i64 && idx < n.to_i64() {
+        return src[offset + idx.to_u64()]
+    }
+    match mode {
+        .Reflect => src[offset + reflect_index(idx, n)]
+        .Wrap => src[offset + wrap_index(idx, n)]
+        .Nearest => src[offset + clamp_i64(idx, 0i64, n.to_i64() - 1i64).to_u64()]
+        .Constant(c) => c
+    }
+}
+
+pub fn transpose_f32(src: [f32], w: u64, h: u64) -> Vec<f32> {
+    let dst = Vec.filled<f32>(w * h, 0.0f32)
+    let tile: u64 = 32u64
+    let ty: u64 = 0u64
+    while ty < h {
+        let y_end = min_u64(ty + tile, h)
+        let tx: u64 = 0u64
+        while tx < w {
+            let x_end = min_u64(tx + tile, w)
+            for y in ty..y_end {
+                let row_off = y * w
+                for x in tx..x_end {
+                    dst[x * h + y] = src[row_off + x]
+                }
+            }
+            tx = tx + tile
+        }
+        ty = ty + tile
+    }
+    dst
+}
+
+pub fn transpose_u8(src: [u8], w: u64, h: u64) -> Vec<u8> {
+    let dst = Vec.filled<u8>(w * h, 0u8)
+    let tile: u64 = 32u64
+    let ty: u64 = 0u64
+    while ty < h {
+        let y_end = min_u64(ty + tile, h)
+        let tx: u64 = 0u64
+        while tx < w {
+            let x_end = min_u64(tx + tile, w)
+            for y in ty..y_end {
+                let row_off = y * w
+                for x in tx..x_end {
+                    dst[x * h + y] = src[row_off + x]
+                }
+            }
+            tx = tx + tile
+        }
+        ty = ty + tile
+    }
+    dst
+}
+
+pub fn transpose_u32(src: [u32], w: u64, h: u64) -> Vec<u32> {
+    let dst = Vec.filled<u32>(w * h, 0u32)
+    let tile: u64 = 32u64
+    let ty: u64 = 0u64
+    while ty < h {
+        let y_end = min_u64(ty + tile, h)
+        let tx: u64 = 0u64
+        while tx < w {
+            let x_end = min_u64(tx + tile, w)
+            for y in ty..y_end {
+                let row_off = y * w
+                for x in tx..x_end {
+                    dst[x * h + y] = src[row_off + x]
+                }
+            }
+            tx = tx + tile
+        }
+        ty = ty + tile
+    }
+    dst
+}
+
+// ============================================================================
+// Gaussian, Uniform, Min/Max, Median, Sobel & Gradient Filters
+// ============================================================================
+
+/// Symmetric 1D Gaussian kernel normalized in f64 (truncate = 4.0 sigma).
+pub fn gaussian_kernel_1d(sigma: f32) -> Vec<f32> {
+    if sigma <= 1e-6f32 {
+        return [1.0f32]
+    }
+    let rad = (4.0f32 * sigma + 0.5f32).floor().to_u64()
+    if rad == 0u64 {
+        return [1.0f32]
+    }
+    let klen = 2u64 * rad + 1u64
+    let weights = Vec.with_capacity<f64>(klen)
+    let inv2s2 = 1.0 / (2.0 * sigma.to_f64() * sigma.to_f64())
+    let sum = 0.0
+    for i in 0..klen {
+        let d = i.to_i64() - rad.to_i64()
+        let w = (-(d * d).to_f64() * inv2s2).exp()
+        weights.push(w)
+        sum = sum + w
+    }
+    let out = Vec.with_capacity<f32>(klen)
+    for w in weights {
+        out.push((w / sum).to_f32())
+    }
+    out
+}
+
+@overflow(wrap)
+pub fn convolve_horiz_gray(src: GrayImg, kernel: [f32], mode: BorderMode) -> GrayImg needs { std.tasks.Tasks } {
+    let w = src.w
+    let h = src.h
+    if w == 0u64 || h == 0u64 || kernel.len() <= 1u64 {
+        return src.clone()
+    }
+    let rad = kernel.len() / 2u64
+    let out = Vec.filled<f32>(w * h, 0.0f32)
+    let chunk_rows = max_u64(1u64, min_u64(32u64, (h + 15u64) / 16u64))
+    let chunk_elems = chunk_rows * w
+    let src_data: [f32] = src.data.view_of()
+
+    std.tasks.par_for_chunks_mut(mut out, chunk_elems) { ci, mut chunk =>
+        let rows = chunk.len() / w
+        let y0 = ci * chunk_rows
+        let kc = kernel[rad]
+        let vkc = std.simd.f32x4.splat(kc)
+        let safe_lo = min_u64(rad, w)
+        let safe_hi = if w > rad { w - rad } else { 0u64 }
+        let ri = rad.to_i64()
+        let klen = kernel.len()
+
+        for r in 0..rows {
+            let y = y0 + r
+            let s_off = y * w
+            let d_off = r * w
+
+            // Left border
+            for x in 0..safe_lo {
+                let acc = 0.0f32
+                let xi = x.to_i64()
+                for k in 0..klen {
+                    let s = sample_1d(src_data, s_off, w, xi + k.to_i64() - ri, mode)
+                    acc = acc + kernel[k] * s
+                }
+                chunk[d_off + x] = acc
+            }
+            // Symmetric interior with 4-wide SIMD FMA
+            if safe_lo < safe_hi {
+                let x = safe_lo
+                while x + 4u64 <= safe_hi {
+                    let acc = std.simd.f32x4.mul(std.simd.f32x4.load_slice(src_data, s_off + x), vkc)
+                    let d: u64 = 1u64
+                    while d <= rad {
+                        let vkw = std.simd.f32x4.splat(kernel[rad - d])
+                        let lo = std.simd.f32x4.load_slice(src_data, s_off + x - d)
+                        let hi = std.simd.f32x4.load_slice(src_data, s_off + x + d)
+                        acc = std.simd.f32x4.fma(std.simd.f32x4.add(lo, hi), vkw, acc)
+                        d = d + 1u64
+                    }
+                    std.simd.f32x4.store_slice(acc, mut chunk, d_off + x)
+                    x = x + 4u64
+                }
+                while x < safe_hi {
+                    let acc = kc * src_data[s_off + x]
+                    let d: u64 = 1u64
+                    while d <= rad {
+                        let kw = kernel[rad - d]
+                        acc = acc + kw * (src_data[s_off + x - d] + src_data[s_off + x + d])
+                        d = d + 1u64
+                    }
+                    chunk[d_off + x] = acc
+                    x = x + 1u64
+                }
+            }
+            // Right border
+            let right_start = max_u64(safe_lo, safe_hi)
+            for x in right_start..w {
+                let acc = 0.0f32
+                let xi = x.to_i64()
+                for k in 0..klen {
+                    let s = sample_1d(src_data, s_off, w, xi + k.to_i64() - ri, mode)
+                    acc = acc + kernel[k] * s
+                }
+                chunk[d_off + x] = acc
+            }
+        }
+    }
+    GrayImg { w, h, data: out }
+}
+
+@overflow(wrap)
+@inline
+priv fn simd_add_scaled_row(mut dst: [f32], d_off: u64, src: [f32], s_off: u64, w: u64, kw: f32) {
+    let vkw = std.simd.f32x4.splat(kw)
+    let x: u64 = 0u64
+    while x + 4u64 <= w {
+        let a = std.simd.f32x4.load_slice(src, s_off + x)
+        let c = std.simd.f32x4.load_slice(dst, d_off + x)
+        std.simd.f32x4.store_slice(std.simd.f32x4.fma(a, vkw, c), mut dst, d_off + x)
+        x = x + 4u64
+    }
+    while x < w {
+        dst[d_off + x] = dst[d_off + x] + kw * src[s_off + x]
+        x = x + 1u64
+    }
+}
+
+@overflow(wrap)
+pub fn convolve_vert_gray(src: GrayImg, kernel: [f32], mode: BorderMode) -> GrayImg needs { std.tasks.Tasks } {
+    let w = src.w
+    let h = src.h
+    if w == 0u64 || h == 0u64 || kernel.len() <= 1u64 {
+        return src.clone()
+    }
+    let rad = kernel.len() / 2u64
+    let out = Vec.filled<f32>(w * h, 0.0f32)
+    let chunk_rows = max_u64(1u64, min_u64(32u64, (h + 15u64) / 16u64))
+    let chunk_elems = chunk_rows * w
+    let src_data: [f32] = src.data.view_of()
+
+    std.tasks.par_for_chunks_mut(mut out, chunk_elems) { ci, mut chunk =>
+        let rows = chunk.len() / w
+        let y0 = ci * chunk_rows
+        let ri = rad.to_i64()
+        let hi = h.to_i64()
+        let klen = kernel.len()
+        for r in 0..rows {
+            let y = y0 + r
+            let d_off = r * w
+            let yi = y.to_i64()
+            for k in 0..klen {
+                let kw = kernel[k]
+                let syi = yi + k.to_i64() - ri
+                if syi >= 0i64 && syi < hi {
+                    simd_add_scaled_row(mut chunk, d_off, src_data, syi.to_u64() * w, w, kw)
+                } else {
+                    match mode {
+                        .Constant(c) => {
+                            let add = kw * c
+                            if add != 0.0f32 {
+                                let vadd = std.simd.f32x4.splat(add)
+                                let x: u64 = 0u64
+                                while x + 4u64 <= w {
+                                    let cur = std.simd.f32x4.load_slice(chunk, d_off + x)
+                                    std.simd.f32x4.store_slice(std.simd.f32x4.add(cur, vadd), mut chunk, d_off + x)
+                                    x = x + 4u64
+                                }
+                                while x < w {
+                                    chunk[d_off + x] = chunk[d_off + x] + add
+                                    x = x + 1u64
+                                }
+                            }
+                        }
+                        .Reflect => {
+                            simd_add_scaled_row(mut chunk, d_off, src_data, reflect_index(syi, h) * w, w, kw)
+                        }
+                        .Wrap => {
+                            simd_add_scaled_row(mut chunk, d_off, src_data, wrap_index(syi, h) * w, w, kw)
+                        }
+                        .Nearest => {
+                            simd_add_scaled_row(mut chunk, d_off, src_data, clamp_i64(syi, 0i64, hi - 1i64).to_u64() * w, w, kw)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    GrayImg { w, h, data: out }
+}
+
+pub fn gaussian_filter_gray_xy(src: GrayImg, sy: f32, sx: f32, mode: BorderMode) -> GrayImg needs { std.tasks.Tasks } {
+    let tmp = if sx > 1e-4f32 {
+        let kx = gaussian_kernel_1d(sx)
+        convolve_horiz_gray(src, kx, mode)
+    } else {
+        src.clone()
+    }
+    if sy > 1e-4f32 {
+        let ky = gaussian_kernel_1d(sy)
+        convolve_vert_gray(tmp, ky, mode)
+    } else {
+        tmp
+    }
+}
+
+pub fn gaussian_filter_gray(src: GrayImg, sigma: f32, mode: BorderMode) -> GrayImg needs { std.tasks.Tasks } {
+    gaussian_filter_gray_xy(src, sigma, sigma, mode)
+}
+
+pub fn gaussian_filter_rgb(src: RgbImg, sigma: f32, mode: BorderMode) -> RgbImg needs { std.tasks.Tasks } {
+    if sigma <= 1e-4f32 { return src.clone() }
+    let r = gaussian_filter_gray(src.channel(0u64), sigma, mode)
+    let g = gaussian_filter_gray(src.channel(1u64), sigma, mode)
+    let b = gaussian_filter_gray(src.channel(2u64), sigma, mode)
+    RgbImg.from_channels(r, g, b)
+}
+
+/// Fast large-radius blur: downsamples when sigma >= 2.5, blurs, upsamples bilinearly.
+pub fn fast_blur_gray(src: GrayImg, sigma: f32, mode: BorderMode) -> GrayImg needs { std.tasks.Tasks } {
+    if sigma <= 1e-4f32 { return src.clone() }
+    if sigma < 2.5f32 || src.w < 16u64 || src.h < 16u64 {
+        return gaussian_filter_gray(src, sigma, mode)
+    }
+    let scale = clamp_f32((sigma / 2.2f32).floor(), 2.0f32, 8.0f32).to_u64()
+    let sw = max_u64(src.w / scale, 2u64)
+    let sh = max_u64(src.h / scale, 2u64)
+    let small = resize_box_gray(src, sw, sh)
+    let eff_sx = sigma * (sw.to_f32() / src.w.to_f32())
+    let eff_sy = sigma * (sh.to_f32() / src.h.to_f32())
+    let blurred = gaussian_filter_gray_xy(small, eff_sy, eff_sx, mode)
+    resize_bilinear_gray_par(blurred, src.w, src.h)
+}
+
+/// Separable O(N) uniform box filter (reflect border).
+pub fn uniform_filter_gray(src: GrayImg, size: u64) -> GrayImg {
+    if size <= 1u64 || src.w == 0u64 || src.h == 0u64 { return src.clone() }
+    let h_pass = uniform_horiz_1d(src.data, src.w, src.h, size)
+    let t = transpose_f32(h_pass, src.w, src.h)
+    let v_pass = uniform_horiz_1d(t, src.h, src.w, size)
+    let back = transpose_f32(v_pass, src.h, src.w)
+    GrayImg { w: src.w, h: src.h, data: back }
+}
+
+priv fn uniform_horiz_1d(src: [f32], w: u64, h: u64, size: u64) -> Vec<f32> {
+    let out = Vec.filled<f32>(w * h, 0.0f32)
+    let left = (size / 2u64).to_i64()
+    let right = size.to_i64() - 1i64 - left
+    let inv = 1.0 / size.to_f64()
+    for y in 0..h {
+        let off = y * w
+        let sum = 0.0
+        for d in -left..=right {
+            sum = sum + src[off + reflect_index(d, w)].to_f64()
+        }
+        out[off] = (sum * inv).to_f32()
+        for x in 1..w {
+            let xi = x.to_i64()
+            let rem = src[off + reflect_index(xi - 1i64 - left, w)].to_f64()
+            let add = src[off + reflect_index(xi + right, w)].to_f64()
+            sum = sum + add - rem
+            out[off + x] = (sum * inv).to_f32()
+        }
+    }
+    out
+}
+
+/// Separable min filter (reflect border).
+pub fn min_filter_gray(src: GrayImg, size: u64) -> GrayImg {
+    if size <= 1u64 || src.w == 0u64 || src.h == 0u64 { return src.clone() }
+    let h_pass = extrema_horiz_1d(src.data, src.w, src.h, size, true)
+    let t = transpose_f32(h_pass, src.w, src.h)
+    let v_pass = extrema_horiz_1d(t, src.h, src.w, size, true)
+    let back = transpose_f32(v_pass, src.h, src.w)
+    GrayImg { w: src.w, h: src.h, data: back }
+}
+
+/// Separable max filter (reflect border).
+pub fn max_filter_gray(src: GrayImg, size: u64) -> GrayImg {
+    if size <= 1u64 || src.w == 0u64 || src.h == 0u64 { return src.clone() }
+    let h_pass = extrema_horiz_1d(src.data, src.w, src.h, size, false)
+    let t = transpose_f32(h_pass, src.w, src.h)
+    let v_pass = extrema_horiz_1d(t, src.h, src.w, size, false)
+    let back = transpose_f32(v_pass, src.h, src.w)
+    GrayImg { w: src.w, h: src.h, data: back }
+}
+
+priv fn extrema_horiz_1d(src: [f32], w: u64, h: u64, size: u64, is_min: bool) -> Vec<f32> {
+    let out = Vec.filled<f32>(w * h, 0.0f32)
+    let left = (size / 2u64).to_i64()
+    let right = size.to_i64() - 1i64 - left
+    for y in 0..h {
+        let off = y * w
+        if size == 3u64 {
+            for x in 0..w {
+                let xi = x.to_i64()
+                let a = src[off + reflect_index(xi - 1i64, w)]
+                let b = src[off + x]
+                let c = src[off + reflect_index(xi + 1i64, w)]
+                out[off + x] = if is_min { min_f32(a, min_f32(b, c)) } else { max_f32(a, max_f32(b, c)) }
+            }
+        } else {
+            // Sliding window using monotonic deque via ring indices
+            let pad_len = w + size - 1u64
+            let line = Vec.with_capacity<f32>(pad_len)
+            for i in 0..pad_len {
+                let idx = i.to_i64() - left
+                line.push(src[off + reflect_index(idx, w)])
+            }
+            let dq_idx = Vec.filled<u64>(pad_len, 0u64)
+            let head: u64 = 0u64
+            let tail: u64 = 0u64
+            for i in 0..pad_len {
+                let v = line[i]
+                while tail > head {
+                    let last = line[dq_idx[tail - 1u64]]
+                    let drop = if is_min { last >= v } else { last <= v }
+                    if drop { tail = tail - 1u64 } else { break }
+                }
+                dq_idx[tail] = i
+                tail = tail + 1u64
+                if i >= size - 1u64 {
+                    let win_start = i + 1u64 - size
+                    while head < tail && dq_idx[head] < win_start {
+                        head = head + 1u64
+                    }
+                    out[off + win_start] = line[dq_idx[head]]
+                }
+            }
+        }
+    }
+    out
+}
+
+pub fn median_filter_gray(src: GrayImg, size: u64) -> GrayImg {
+    if size <= 1u64 || src.w == 0u64 || src.h == 0u64 { return src.clone() }
+    if src.w * src.h >= 4000000u64 && size > 9u64 {
+        return uniform_filter_gray(src, size)
+    }
+    let rad = (size / 2u64).to_i64()
+    let end = size.to_i64() - 1i64 - rad
+    let out = GrayImg.zeros(src.w, src.h)
+    let buf = Vec.with_capacity<f32>(size * size)
+    let mid = (size * size) / 2u64
+    for y in 0..src.h {
+        let yi = y.to_i64()
+        for x in 0..src.w {
+            let xi = x.to_i64()
+            buf.clear()
+            for dy in -rad..=end {
+                let ry = reflect_index(yi + dy, src.h) * src.w
+                for dx in -rad..=end {
+                    let rx = reflect_index(xi + dx, src.w)
+                    buf.push(src.data[ry + rx])
+                }
+            }
+            buf.sort_by { (a: f32, b: f32) -> std.Ordering =>
+                if a < b { std.Ordering.Less }
+                else if a > b { std.Ordering.Greater }
+                else { std.Ordering.Equal }
+            }
+            out.data[y * src.w + x] = buf[mid]
+        }
+    }
+    out
+}
+
+/// 3x3 Sobel gradients (gy, gx) with reflect border.
+pub fn sobel_gray(src: GrayImg) -> (GrayImg, GrayImg) {
+    let w = src.w
+    let h = src.h
+    let gy = GrayImg.zeros(w, h)
+    let gx = GrayImg.zeros(w, h)
+    for y in 0..h {
+        let yi = y.to_i64()
+        let ym = reflect_index(yi - 1i64, h) * w
+        let y0 = y * w
+        let yp = reflect_index(yi + 1i64, h) * w
+        for x in 0..w {
+            let xi = x.to_i64()
+            let xm = reflect_index(xi - 1i64, w)
+            let xp = reflect_index(xi + 1i64, w)
+            let p00 = src.data[ym + xm]
+            let p01 = src.data[ym + x]
+            let p02 = src.data[ym + xp]
+            let p10 = src.data[y0 + xm]
+            let p12 = src.data[y0 + xp]
+            let p20 = src.data[yp + xm]
+            let p21 = src.data[yp + x]
+            let p22 = src.data[yp + xp]
+            gy.data[y0 + x] = (p20 + 2.0f32 * p21 + p22) - (p00 + 2.0f32 * p01 + p02)
+            gx.data[y0 + x] = (p02 + 2.0f32 * p12 + p22) - (p00 + 2.0f32 * p10 + p20)
+        }
+    }
+    (gy, gx)
+}
+
+/// Central differences interior, one-sided at borders (np.gradient).
+pub fn gradient_gray(src: GrayImg) -> (GrayImg, GrayImg) {
+    let w = src.w
+    let h = src.h
+    let gy = GrayImg.zeros(w, h)
+    let gx = GrayImg.zeros(w, h)
+    for y in 0..h {
+        let row = y * w
+        for x in 0..w {
+            if w > 1u64 {
+                if x == 0u64 {
+                    gx.data[row + x] = src.data[row + 1u64] - src.data[row]
+                } else if x + 1u64 == w {
+                    gx.data[row + x] = src.data[row + x] - src.data[row + x - 1u64]
+                } else {
+                    gx.data[row + x] = 0.5f32 * (src.data[row + x + 1u64] - src.data[row + x - 1u64])
+                }
+            }
+            if h > 1u64 {
+                if y == 0u64 {
+                    gy.data[row + x] = src.data[w + x] - src.data[x]
+                } else if y + 1u64 == h {
+                    gy.data[row + x] = src.data[row + x] - src.data[(y - 1u64) * w + x]
+                } else {
+                    gy.data[row + x] = 0.5f32 * (src.data[(y + 1u64) * w + x] - src.data[(y - 1u64) * w + x])
+                }
+            }
+        }
+    }
+    (gy, gx)
+}
+
+// ============================================================================
+// Binary Morphology, L1 Distance, Exact 2D EDT & Connected Components
+// ============================================================================
+
+/// Separable O(N) square binary erosion (radius `r`, kernel `2r+1`). Border is false (0).
+pub fn binary_erosion(mask: [u8], w: u64, h: u64, r: u64) -> Vec<u8> {
+    if r == 0u64 || w == 0u64 || h == 0u64 { return mask.to_vec() }
+    let h_pass = bin_morph_1d(mask, w, h, r, true)
+    let t = transpose_u8(h_pass, w, h)
+    let v_pass = bin_morph_1d(t, h, w, r, true)
+    transpose_u8(v_pass, h, w)
+}
+
+/// Separable O(N) square binary dilation (radius `r`, kernel `2r+1`).
+pub fn binary_dilation(mask: [u8], w: u64, h: u64, r: u64) -> Vec<u8> {
+    if r == 0u64 || w == 0u64 || h == 0u64 { return mask.to_vec() }
+    let h_pass = bin_morph_1d(mask, w, h, r, false)
+    let t = transpose_u8(h_pass, w, h)
+    let v_pass = bin_morph_1d(t, h, w, r, false)
+    transpose_u8(v_pass, h, w)
+}
+
+/// Separable O(N) rectangular binary dilation (`rx` horizontal, `ry` vertical).
+pub fn binary_dilation_rect(mask: [u8], w: u64, h: u64, rx: u64, ry: u64) -> Vec<u8> {
+    if w == 0u64 || h == 0u64 { return mask.to_vec() }
+    let h_pass = if rx > 0u64 { bin_morph_1d(mask, w, h, rx, false) } else { mask.to_vec() }
+    if ry == 0u64 { return h_pass }
+    let t = transpose_u8(h_pass, w, h)
+    let v_pass = bin_morph_1d(t, h, w, ry, false)
+    transpose_u8(v_pass, h, w)
+}
+
+priv fn bin_morph_1d(src: [u8], w: u64, h: u64, r: u64, is_erode: bool) -> Vec<u8> {
+    let out = Vec.filled<u8>(w * h, 0u8)
+    let win = 2u64 * r + 1u64
+    let ri = r.to_i64()
+    let wi = w.to_i64()
+    for y in 0..h {
+        let off = y * w
+        let count: u64 = 0u64
+        for d in -ri..=ri {
+            if d >= 0i64 && d < wi && src[off + d.to_u64()] != 0u8 {
+                count = count + 1u64
+            }
+        }
+        out[off] = if is_erode { if count == win { 1u8 } else { 0u8 } } else { if count > 0u64 { 1u8 } else { 0u8 } }
+        for x in 1..w {
+            let xi = x.to_i64()
+            let rem_i = xi - 1i64 - ri
+            if rem_i >= 0i64 && rem_i < wi && src[off + rem_i.to_u64()] != 0u8 {
+                count = count - 1u64
+            }
+            let add_i = xi + ri
+            if add_i >= 0i64 && add_i < wi && src[off + add_i.to_u64()] != 0u8 {
+                count = count + 1u64
+            }
+            out[off + x] = if is_erode { if count == win { 1u8 } else { 0u8 } } else { if count > 0u64 { 1u8 } else { 0u8 } }
+        }
+    }
+    out
+}
+
+/// Exact Manhattan (L1) distance from each foreground pixel to the nearest 0-pixel (or border).
+pub fn l1_distance_inside(mask: [u8], w: u64, h: u64) -> Vec<u32> {
+    let inf = (w + h + 2u64).to_u32()
+    let d = Vec.filled<u32>(w * h, 0u32)
+    for i in 0..(w * h) {
+        if mask[i] != 0u8 { d[i] = inf }
+    }
+    // Forward pass (top-left -> bottom-right)
+    for y in 0..h {
+        let row = y * w
+        for x in 0..w {
+            let v = d[row + x]
+            if v == 0u32 { continue }
+            let best = if x == 0u64 || y == 0u64 { 1u32 } else { v }
+            if x > 0u64 {
+                let c = d[row + x - 1u64] + 1u32
+                if c < best { best = c }
+            }
+            if y > 0u64 {
+                let c = d[(y - 1u64) * w + x] + 1u32
+                if c < best { best = c }
+            }
+            d[row + x] = best
+        }
+    }
+    // Backward pass (bottom-right -> top-left)
+    let y = h
+    while y > 0u64 {
+        y = y - 1u64
+        let row = y * w
+        let x = w
+        while x > 0u64 {
+            x = x - 1u64
+            let v = d[row + x]
+            if v == 0u32 { continue }
+            let best = if x + 1u64 == w || y + 1u64 == h { min_u64(v.to_u64(), 1u64).to_u32() } else { v }
+            if x + 1u64 < w {
+                let c = d[row + x + 1u64] + 1u32
+                if c < best { best = c }
+            }
+            if y + 1u64 < h {
+                let c = d[(y + 1u64) * w + x] + 1u32
+                if c < best { best = c }
+            }
+            d[row + x] = best
+        }
+    }
+    d
+}
+
+/// Exact Manhattan (L1) distance from each background pixel to the nearest foreground pixel.
+pub fn l1_distance_outside(mask: [u8], w: u64, h: u64) -> Vec<u32> {
+    let inf = (w + h + 2u64).to_u32()
+    let d = Vec.filled<u32>(w * h, inf)
+    for i in 0..(w * h) {
+        if mask[i] != 0u8 { d[i] = 0u32 }
+    }
+    for y in 0..h {
+        let row = y * w
+        for x in 0..w {
+            let best = d[row + x]
+            if best == 0u32 { continue }
+            if x > 0u64 {
+                let c = d[row + x - 1u64] + 1u32
+                if c < best { best = c }
+            }
+            if y > 0u64 {
+                let c = d[(y - 1u64) * w + x] + 1u32
+                if c < best { best = c }
+            }
+            d[row + x] = best
+        }
+    }
+    let y = h
+    while y > 0u64 {
+        y = y - 1u64
+        let row = y * w
+        let x = w
+        while x > 0u64 {
+            x = x - 1u64
+            let best = d[row + x]
+            if best == 0u32 { continue }
+            if x + 1u64 < w {
+                let c = d[row + x + 1u64] + 1u32
+                if c < best { best = c }
+            }
+            if y + 1u64 < h {
+                let c = d[(y + 1u64) * w + x] + 1u32
+                if c < best { best = c }
+            }
+            d[row + x] = best
+        }
+    }
+    d
+}
+
+/// 4-connected cross binary erosion for `iterations` steps (exact scipy.ndimage match).
+pub fn binary_erosion_iter(mask: [u8], w: u64, h: u64, iterations: u64) -> Vec<u8> {
+    if iterations == 0u64 { return mask.to_vec() }
+    let d = l1_distance_inside(mask, w, h)
+    let thr = iterations.to_u32()
+    let out = Vec.with_capacity<u8>(w * h)
+    for v in d { out.push(if v > thr { 1u8 } else { 0u8 }) }
+    out
+}
+
+/// 4-connected cross binary dilation for `iterations` steps.
+pub fn binary_dilation_iter(mask: [u8], w: u64, h: u64, iterations: u64) -> Vec<u8> {
+    if iterations == 0u64 { return mask.to_vec() }
+    let d = l1_distance_outside(mask, w, h)
+    let thr = iterations.to_u32()
+    let out = Vec.with_capacity<u8>(w * h)
+    for v in d { out.push(if v <= thr { 1u8 } else { 0u8 }) }
+    out
+}
+
+/// Fill interior holes of a binary mask (4-connected exterior flood from borders).
+pub fn binary_fill_holes(mask: [u8], w: u64, h: u64) -> Vec<u8> {
+    let n = w * h
+    if n == 0u64 { return [] }
+    let ext = Vec.filled<u8>(n, 0u8)
+    let stack = Vec.with_capacity<u64>(2u64 * (w + h))
+    for x in 0..w {
+        if mask[x] == 0u8 && ext[x] == 0u8 { ext[x] = 1u8; stack.push(x) }
+        let bot = (h - 1u64) * w + x
+        if mask[bot] == 0u8 && ext[bot] == 0u8 { ext[bot] = 1u8; stack.push(bot) }
+    }
+    for y in 0..h {
+        let l = y * w
+        if mask[l] == 0u8 && ext[l] == 0u8 { ext[l] = 1u8; stack.push(l) }
+        let r = y * w + w - 1u64
+        if mask[r] == 0u8 && ext[r] == 0u8 { ext[r] = 1u8; stack.push(r) }
+    }
+    while !stack.is_empty() {
+        let cur = stack.pop() ?? 0u64
+        let cx = cur % w
+        let cy = cur / w
+        if cx > 0u64 {
+            let nb = cur - 1u64
+            if mask[nb] == 0u8 && ext[nb] == 0u8 { ext[nb] = 1u8; stack.push(nb) }
+        }
+        if cx + 1u64 < w {
+            let nb = cur + 1u64
+            if mask[nb] == 0u8 && ext[nb] == 0u8 { ext[nb] = 1u8; stack.push(nb) }
+        }
+        if cy > 0u64 {
+            let nb = cur - w
+            if mask[nb] == 0u8 && ext[nb] == 0u8 { ext[nb] = 1u8; stack.push(nb) }
+        }
+        if cy + 1u64 < h {
+            let nb = cur + w
+            if mask[nb] == 0u8 && ext[nb] == 0u8 { ext[nb] = 1u8; stack.push(nb) }
+        }
+    }
+    let out = Vec.with_capacity<u8>(n)
+    for i in 0..n {
+        out.push(if ext[i] == 0u8 { 1u8 } else { 0u8 })
+    }
+    out
+}
+
+/// Exact O(N) 2D Euclidean Distance Transform (Felzenszwalb & Huttenlocher 2012).
+/// Computes distance from every foreground (`mask != 0`) pixel to nearest background (`mask == 0`) pixel.
+pub fn distance_transform_edt(mask: [u8], w: u64, h: u64) -> GrayImg {
+    if w == 0u64 || h == 0u64 { return GrayImg.zeros(w, h) }
+    let inf_u32 = (w + h + 10u64).to_u32()
+    // 1. Horizontal 1D distance (exact linear pass)
+    let g = Vec.filled<u32>(w * h, inf_u32)
+    for y in 0..h {
+        let row = y * w
+        let dist = inf_u32
+        for x in 0..w {
+            if mask[row + x] == 0u8 {
+                dist = 0u32
+            } else if dist < inf_u32 {
+                dist = dist + 1u32
+            }
+            g[row + x] = dist
+        }
+        dist = inf_u32
+        let x = w
+        while x > 0u64 {
+            x = x - 1u64
+            if mask[row + x] == 0u8 {
+                dist = 0u32
+            } else if dist < inf_u32 {
+                dist = dist + 1u32
+            }
+            if dist < g[row + x] {
+                g[row + x] = dist
+            }
+        }
+    }
+    // 2. Transpose -> vertical 1D parabolic lower envelope
+    let gt = transpose_u32(g, w, h)
+    let edt_t = Vec.filled<f32>(w * h, 0.0f32)
+    let v = Vec.filled<i64>(h, 0i64)
+    let z = Vec.filled<f64>(h + 1u64, 0.0)
+    let inf_sq = 1e18
+
+    for x in 0..w {
+        let col = x * h
+        let k: i64 = 0i64
+        v[0] = 0i64
+        z[0] = -1e30
+        z[1] = 1e30
+        for q in 1..h {
+            let fq = {
+                let gv = gt[col + q]
+                if gv >= inf_u32 { inf_sq } else { gv.to_f64() * gv.to_f64() }
+            }
+            let qi = q.to_i64()
+            let qf = q.to_f64()
+            loop {
+                let vk = v[k.to_u64()]
+                let vkf = vk.to_f64()
+                let fvk = {
+                    let gv = gt[col + vk.to_u64()]
+                    if gv >= inf_u32 { inf_sq } else { gv.to_f64() * gv.to_f64() }
+                }
+                let s = ((fq + qf * qf) - (fvk + vkf * vkf)) / (2.0 * (qf - vkf))
+                if s <= z[k.to_u64()] {
+                    k = k - 1i64
+                    if k < 0i64 {
+                        k = 0i64
+                        v[0] = qi
+                        z[0] = -1e30
+                        z[1] = 1e30
+                        break
+                    }
+                } else {
+                    k = k + 1i64
+                    v[k.to_u64()] = qi
+                    z[k.to_u64()] = s
+                    z[k.to_u64() + 1u64] = 1e30
+                    break
+                }
+            }
+        }
+        let ki: u64 = 0u64
+        for q in 0..h {
+            let qf = q.to_f64()
+            while z[ki + 1u64] < qf {
+                ki = ki + 1u64
+            }
+            let vk = v[ki]
+            let gv = gt[col + vk.to_u64()]
+            let fvk = if gv >= inf_u32 { inf_sq } else { gv.to_f64() * gv.to_f64() }
+            let dy = qf - vk.to_f64()
+            let d2 = dy * dy + fvk
+            edt_t[col + q] = if d2 >= inf_sq * 0.5 { 0.0f32 } else { d2.sqrt().to_f32() }
+        }
+    }
+    let out = transpose_f32(edt_t, h, w)
+    GrayImg { w, h, data: out }
+}
+
+/// Two-pass union-find connected components (4- or 8-connected), dense 1-based labels.
+pub fn connected_components(mask: [u8], w: u64, h: u64, conn8: bool) -> (Vec<u32>, u32) {
+    let n = w * h
+    let labels = Vec.filled<u32>(n, 0u32)
+    let parent: Vec<u32> = [0u32]
+    for y in 0..h {
+        let row = y * w
+        for x in 0..w {
+            if mask[row + x] == 0u8 { continue }
+            let best: u32 = 0u32
+            if x > 0u64 {
+                let l = labels[row + x - 1u64]
+                if l != 0u32 { best = uf_find(mut parent, l) }
+            }
+            if y > 0u64 {
+                let up = labels[(y - 1u64) * w + x]
+                if up != 0u32 {
+                    let r = uf_find(mut parent, up)
+                    if best == 0u32 { best = r } else { best = uf_union(mut parent, best, r) }
+                }
+                if conn8 {
+                    if x > 0u64 {
+                        let ul = labels[(y - 1u64) * w + x - 1u64]
+                        if ul != 0u32 {
+                            let r = uf_find(mut parent, ul)
+                            if best == 0u32 { best = r } else { best = uf_union(mut parent, best, r) }
+                        }
+                    }
+                    if x + 1u64 < w {
+                        let ur = labels[(y - 1u64) * w + x + 1u64]
+                        if ur != 0u32 {
+                            let r = uf_find(mut parent, ur)
+                            if best == 0u32 { best = r } else { best = uf_union(mut parent, best, r) }
+                        }
+                    }
+                }
+            }
+            if best == 0u32 {
+                let id = parent.len().to_u32()
+                parent.push(id)
+                labels[row + x] = id
+            } else {
+                labels[row + x] = best
+            }
+        }
+    }
+    let remap = Vec.filled<u32>(parent.len(), 0u32)
+    let count: u32 = 0u32
+    for i in 0..n {
+        let l = labels[i]
+        if l != 0u32 {
+            let root = uf_find(mut parent, l)
+            if remap[root.to_u64()] == 0u32 {
+                count = count + 1u32
+                remap[root.to_u64()] = count
+            }
+            labels[i] = remap[root.to_u64()]
+        }
+    }
+    (labels, count)
+}
+
+priv fn uf_find(mut parent: Vec<u32>, x: u32) -> u32 {
+    let cur = x
+    while parent[cur.to_u64()] != cur {
+        let p = parent[cur.to_u64()]
+        parent[cur.to_u64()] = parent[p.to_u64()]
+        cur = parent[cur.to_u64()]
+    }
+    cur
+}
+
+priv fn uf_union(mut parent: Vec<u32>, a: u32, b: u32) -> u32 {
+    let ra = uf_find(mut parent, a)
+    let rb = uf_find(mut parent, b)
+    if ra == rb { return ra }
+    if ra < rb {
+        parent[rb.to_u64()] = ra
+        ra
+    } else {
+        parent[ra.to_u64()] = rb
+        rb
+    }
+}
+
+@derive(Copy, Eq)
+pub struct CompBBox {
+    pub x0: u64
+    pub y0: u64
+    pub x1: u64
+    pub y1: u64
+    pub area: u64
+}
+
+pub fn component_bboxes(labels: [u32], count: u32, w: u64, h: u64) -> Vec<CompBBox> {
+    let n = count.to_u64()
+    let boxes = Vec.filled<CompBBox>(n, CompBBox { x0: w, y0: h, x1: 0u64, y1: 0u64, area: 0u64 })
+    for y in 0..h {
+        let row = y * w
+        for x in 0..w {
+            let l = labels[row + x]
+            if l > 0u32 {
+                let idx = (l - 1u32).to_u64()
+                let b = boxes[idx]
+                if x < b.x0 { b.x0 = x }
+                if y < b.y0 { b.y0 = y }
+                if x + 1u64 > b.x1 { b.x1 = x + 1u64 }
+                if y + 1u64 > b.y1 { b.y1 = y + 1u64 }
+                b.area = b.area + 1u64
+                boxes[idx] = b
+            }
+        }
+    }
+    boxes
+}
+
+// ============================================================================
+// Resampling, Warping & Smooth Noise
+// ============================================================================
+
+/// Parallel center-aligned bilinear resize (matching PIL.Image.BILINEAR).
+@overflow(wrap)
+pub fn resize_bilinear_gray_par(src: GrayImg, new_w: u64, new_h: u64) -> GrayImg needs { std.tasks.Tasks } {
+    if new_w == src.w && new_h == src.h { return src.clone() }
+    if new_w == 0u64 || new_h == 0u64 || src.w == 0u64 || src.h == 0u64 {
+        return GrayImg.zeros(new_w, new_h)
+    }
+    let sx = src.w.to_f64() / new_w.to_f64()
+    let sy = src.h.to_f64() / new_h.to_f64()
+    let max_x = (src.w - 1u64).to_i64()
+    let max_y = (src.h - 1u64).to_i64()
+
+    let x0s = Vec.with_capacity<u64>(new_w)
+    let x1s = Vec.with_capacity<u64>(new_w)
+    let txs = Vec.with_capacity<f32>(new_w)
+    for x in 0..new_w {
+        let fx = (x.to_f64() + 0.5) * sx - 0.5
+        let x0i = fx.floor().to_i64()
+        x0s.push(clamp_i64(x0i, 0i64, max_x).to_u64())
+        x1s.push(clamp_i64(x0i + 1i64, 0i64, max_x).to_u64())
+        txs.push(clamp_f64(fx - x0i.to_f64(), 0.0, 1.0).to_f32())
+    }
+    let out = Vec.filled<f32>(new_w * new_h, 0.0f32)
+    let chunk_rows = max_u64(1u64, min_u64(32u64, (new_h + 15u64) / 16u64))
+    let src_data: [f32] = src.data.view_of()
+    let sw = src.w
+    let x0_v: [u64] = x0s.view_of()
+    let x1_v: [u64] = x1s.view_of()
+    let tx_v: [f32] = txs.view_of()
+
+    std.tasks.par_for_chunks_mut(mut out, chunk_rows * new_w) { ci, mut chunk =>
+        let rows = chunk.len() / new_w
+        let y0_base = ci * chunk_rows
+        for r in 0..rows {
+            let y = y0_base + r
+            let fy = (y.to_f64() + 0.5) * sy - 0.5
+            let y0i = fy.floor().to_i64()
+            let y0 = clamp_i64(y0i, 0i64, max_y).to_u64()
+            let y1 = clamp_i64(y0i + 1i64, 0i64, max_y).to_u64()
+            let ty = clamp_f64(fy - y0i.to_f64(), 0.0, 1.0).to_f32()
+            let ity = 1.0f32 - ty
+            let r0 = y0 * sw
+            let r1 = y1 * sw
+            let dr = r * new_w
+            for x in 0..new_w {
+                let x0 = x0_v[x]
+                let x1 = x1_v[x]
+                let tx = tx_v[x]
+                let itx = 1.0f32 - tx
+                let v0 = src_data[r0 + x0] * itx + src_data[r0 + x1] * tx
+                let v1 = src_data[r1 + x0] * itx + src_data[r1 + x1] * tx
+                chunk[dr + x] = v0 * ity + v1 * ty
+            }
+        }
+    }
+    GrayImg { w: new_w, h: new_h, data: out }
+}
+
+/// Center-aligned bilinear resize (matching PIL.Image.BILINEAR).
+@overflow(wrap)
+pub fn resize_bilinear_gray(src: GrayImg, new_w: u64, new_h: u64) -> GrayImg {
+    if new_w == src.w && new_h == src.h { return src.clone() }
+    if new_w == 0u64 || new_h == 0u64 || src.w == 0u64 || src.h == 0u64 {
+        return GrayImg.zeros(new_w, new_h)
+    }
+    let out = GrayImg.zeros(new_w, new_h)
+    let sx = src.w.to_f64() / new_w.to_f64()
+    let sy = src.h.to_f64() / new_h.to_f64()
+    let max_x = (src.w - 1u64).to_i64()
+    let max_y = (src.h - 1u64).to_i64()
+
+    let x0s = Vec.with_capacity<u64>(new_w)
+    let x1s = Vec.with_capacity<u64>(new_w)
+    let txs = Vec.with_capacity<f32>(new_w)
+    for x in 0..new_w {
+        let fx = (x.to_f64() + 0.5) * sx - 0.5
+        let x0i = fx.floor().to_i64()
+        let x0 = clamp_i64(x0i, 0i64, max_x).to_u64()
+        let x1 = clamp_i64(x0i + 1i64, 0i64, max_x).to_u64()
+        let tx = clamp_f64(fx - x0i.to_f64(), 0.0, 1.0).to_f32()
+        x0s.push(x0)
+        x1s.push(x1)
+        txs.push(tx)
+    }
+    for y in 0..new_h {
+        let fy = (y.to_f64() + 0.5) * sy - 0.5
+        let y0i = fy.floor().to_i64()
+        let y0 = clamp_i64(y0i, 0i64, max_y).to_u64()
+        let y1 = clamp_i64(y0i + 1i64, 0i64, max_y).to_u64()
+        let ty = clamp_f64(fy - y0i.to_f64(), 0.0, 1.0).to_f32()
+        let r0 = y0 * src.w
+        let r1 = y1 * src.w
+        let dr = y * new_w
+        for x in 0..new_w {
+            let x0 = x0s[x]
+            let x1 = x1s[x]
+            let tx = txs[x]
+            let v0 = src.data[r0 + x0] * (1.0f32 - tx) + src.data[r0 + x1] * tx
+            let v1 = src.data[r1 + x0] * (1.0f32 - tx) + src.data[r1 + x1] * tx
+            out.data[dr + x] = v0 * (1.0f32 - ty) + v1 * ty
+        }
+    }
+    out
+}
+
+pub fn resize_rgb_bilinear(src: RgbImg, new_w: u64, new_h: u64) -> RgbImg {
+    if new_w == src.w && new_h == src.h { return src.clone() }
+    let r = resize_bilinear_gray(src.channel(0u64), new_w, new_h)
+    let g = resize_bilinear_gray(src.channel(1u64), new_w, new_h)
+    let b = resize_bilinear_gray(src.channel(2u64), new_w, new_h)
+    RgbImg.from_channels(r, g, b)
+}
+
+/// Exact separable box filter resize (matching PIL.Image.BOX).
+pub fn resize_box_gray(src: GrayImg, new_w: u64, new_h: u64) -> GrayImg {
+    if new_w == src.w && new_h == src.h { return src.clone() }
+    if new_w == 0u64 || new_h == 0u64 || src.w == 0u64 || src.h == 0u64 {
+        return GrayImg.zeros(new_w, new_h)
+    }
+    // Horizontal pass
+    let tmp = GrayImg.zeros(new_w, src.h)
+    let scale_x = src.w.to_f64() / new_w.to_f64()
+    let supp_x = 0.5 * max_f64(scale_x, 1.0)
+    for x in 0..new_w {
+        let center = (x.to_f64() + 0.5) * scale_x
+        let lo = clamp_i64((center - supp_x).floor().to_i64(), 0i64, src.w.to_i64() - 1i64).to_u64()
+        let hi = clamp_i64((center + supp_x).ceil().to_i64(), 1i64, src.w.to_i64()).to_u64()
+        let wsum = 0.0
+        let ws = Vec.with_capacity<f32>(hi - lo)
+        for sx in lo..hi {
+            let a = max_f64(sx.to_f64(), center - supp_x)
+            let b = min_f64((sx + 1u64).to_f64(), center + supp_x)
+            let wt = max_f64(b - a, 0.0)
+            ws.push(wt.to_f32())
+            wsum = wsum + wt
+        }
+        let inv = if wsum > 0.0 { (1.0 / wsum).to_f32() } else { 1.0f32 }
+        for y in 0..src.h {
+            let acc = 0.0f32
+            let srow = y * src.w
+            for k in 0..(hi - lo) {
+                acc = acc + src.data[srow + lo + k] * ws[k]
+            }
+            tmp.data[y * new_w + x] = acc * inv
+        }
+    }
+    // Vertical pass
+    let out = GrayImg.zeros(new_w, new_h)
+    let scale_y = src.h.to_f64() / new_h.to_f64()
+    let supp_y = 0.5 * max_f64(scale_y, 1.0)
+    for y in 0..new_h {
+        let center = (y.to_f64() + 0.5) * scale_y
+        let lo = clamp_i64((center - supp_y).floor().to_i64(), 0i64, src.h.to_i64() - 1i64).to_u64()
+        let hi = clamp_i64((center + supp_y).ceil().to_i64(), 1i64, src.h.to_i64()).to_u64()
+        let wsum = 0.0
+        let ws = Vec.with_capacity<f32>(hi - lo)
+        for sy in lo..hi {
+            let a = max_f64(sy.to_f64(), center - supp_y)
+            let b = min_f64((sy + 1u64).to_f64(), center + supp_y)
+            let wt = max_f64(b - a, 0.0)
+            ws.push(wt.to_f32())
+            wsum = wsum + wt
+        }
+        let inv = if wsum > 0.0 { (1.0 / wsum).to_f32() } else { 1.0f32 }
+        let drow = y * new_w
+        for k in 0..(hi - lo) {
+            let wt = ws[k] * inv
+            let srow = (lo + k) * new_w
+            for x in 0..new_w {
+                out.data[drow + x] = out.data[drow + x] + tmp.data[srow + x] * wt
+            }
+        }
+    }
+    out
+}
+
+pub fn resize_cov(src: GrayImg, new_w: u64, new_h: u64) -> GrayImg {
+    if new_w < src.w || new_h < src.h {
+        resize_box_gray(src, new_w, new_h)
+    } else {
+        resize_bilinear_gray(src, new_w, new_h)
+    }
+}
+
+priv fn lanczos3(x: f64) -> f64 {
+    let ax = x.abs()
+    if ax < 1e-12 { return 1.0 }
+    if ax >= 3.0 { return 0.0 }
+    let px = PI_F64 * ax
+    let px3 = px / 3.0
+    (px.sin() / px) * (px3.sin() / px3)
+}
+
+/// Separable Lanczos-3 resize (matching PIL.Image.LANCZOS).
+pub fn resize_gray_lanczos(src: GrayImg, new_w: u64, new_h: u64) -> GrayImg {
+    if new_w == src.w && new_h == src.h { return src.clone() }
+    if new_w == 0u64 || new_h == 0u64 || src.w == 0u64 || src.h == 0u64 {
+        return GrayImg.zeros(new_w, new_h)
+    }
+    // Horizontal pass
+    let tmp = GrayImg.zeros(new_w, src.h)
+    let scale_x = src.w.to_f64() / new_w.to_f64()
+    let fscale_x = max_f64(scale_x, 1.0)
+    let supp_x = 3.0 * fscale_x
+    for x in 0..new_w {
+        let center = (x.to_f64() + 0.5) * scale_x
+        let lo = clamp_i64((center - supp_x).floor().to_i64(), 0i64, src.w.to_i64() - 1i64).to_u64()
+        let hi = clamp_i64((center + supp_x).ceil().to_i64(), 1i64, src.w.to_i64()).to_u64()
+        let wsum = 0.0
+        let ws = Vec.with_capacity<f32>(hi - lo)
+        for sx in lo..hi {
+            let wt = lanczos3((sx.to_f64() + 0.5 - center) / fscale_x)
+            ws.push(wt.to_f32())
+            wsum = wsum + wt
+        }
+        let inv = if wsum.abs() > 1e-12 { (1.0 / wsum).to_f32() } else { 1.0f32 }
+        for y in 0..src.h {
+            let acc = 0.0f32
+            let srow = y * src.w
+            for k in 0..(hi - lo) {
+                acc = acc + src.data[srow + lo + k] * ws[k]
+            }
+            tmp.data[y * new_w + x] = acc * inv
+        }
+    }
+    // Vertical pass
+    let out = GrayImg.zeros(new_w, new_h)
+    let scale_y = src.h.to_f64() / new_h.to_f64()
+    let fscale_y = max_f64(scale_y, 1.0)
+    let supp_y = 3.0 * fscale_y
+    for y in 0..new_h {
+        let center = (y.to_f64() + 0.5) * scale_y
+        let lo = clamp_i64((center - supp_y).floor().to_i64(), 0i64, src.h.to_i64() - 1i64).to_u64()
+        let hi = clamp_i64((center + supp_y).ceil().to_i64(), 1i64, src.h.to_i64()).to_u64()
+        let wsum = 0.0
+        let ws = Vec.with_capacity<f32>(hi - lo)
+        for sy in lo..hi {
+            let wt = lanczos3((sy.to_f64() + 0.5 - center) / fscale_y)
+            ws.push(wt.to_f32())
+            wsum = wsum + wt
+        }
+        let inv = if wsum.abs() > 1e-12 { (1.0 / wsum).to_f32() } else { 1.0f32 }
+        let drow = y * new_w
+        for k in 0..(hi - lo) {
+            let wt = ws[k] * inv
+            let srow = (lo + k) * new_w
+            for x in 0..new_w {
+                out.data[drow + x] = out.data[drow + x] + tmp.data[srow + x] * wt
+            }
+        }
+    }
+    out
+}
+
+pub fn resize_rgb_lanczos(src: RgbImg, new_w: u64, new_h: u64) -> RgbImg {
+    if new_w == src.w && new_h == src.h { return src.clone() }
+    let r = resize_gray_lanczos(src.channel(0u64), new_w, new_h)
+    let g = resize_gray_lanczos(src.channel(1u64), new_w, new_h)
+    let b = resize_gray_lanczos(src.channel(2u64), new_w, new_h)
+    RgbImg.from_channels(r, g, b)
+}
+
+pub fn block_mean_rgb(src: RgbImg, factor: u64) -> RgbImg {
+    if factor <= 1u64 { return src.clone() }
+    let nw = max_u64(src.w / factor, 1u64)
+    let nh = max_u64(src.h / factor, 1u64)
+    let out = RgbImg.zeros(nw, nh)
+    let inv = 1.0f32 / (factor * factor).to_f32()
+    for y in 0..nh {
+        for x in 0..nw {
+            let r = 0.0f32
+            let g = 0.0f32
+            let b = 0.0f32
+            for dy in 0..factor {
+                let sy = y * factor + dy
+                for dx in 0..factor {
+                    let sx = x * factor + dx
+                    let idx = (sy * src.w + sx) * 3u64
+                    r = r + src.data[idx]
+                    g = g + src.data[idx + 1u64]
+                    b = b + src.data[idx + 2u64]
+                }
+            }
+            out.set(x, y, [r * inv, g * inv, b * inv])
+        }
+    }
+    out
+}
+
+/// Parallel backward bilinear shift: out[y, x] = src[y - dy, x - dx].
+@overflow(wrap)
+pub fn shift_gray_par(src: GrayImg, dx: f32, dy: f32, mode: BorderMode) -> GrayImg needs { std.tasks.Tasks } {
+    if dx.abs() < 1e-5f32 && dy.abs() < 1e-5f32 { return src.clone() }
+    let w = src.w
+    let h = src.h
+    let wi = w.to_i64()
+    let hi = h.to_i64()
+    let out = Vec.filled<f32>(w * h, 0.0f32)
+    let chunk_rows = max_u64(1u64, min_u64(32u64, (h + 15u64) / 16u64))
+    let src_data: [f32] = src.data.view_of()
+
+    std.tasks.par_for_chunks_mut(mut out, chunk_rows * w) { ci, mut chunk =>
+        let rows = chunk.len() / w
+        let y0_base = ci * chunk_rows
+        for r in 0..rows {
+            let y = y0_base + r
+            let sy = y.to_f32() - dy
+            let y0 = sy.floor().to_i64()
+            let fy = sy - y0.to_f32()
+            let ify = 1.0f32 - fy
+            let dr = r * w
+            let y_in = y0 >= 0i64 && y0 + 1i64 < hi
+            if y_in {
+                let r0 = y0.to_u64() * w
+                let r1 = (y0 + 1i64).to_u64() * w
+                for x in 0..w {
+                    let sx = x.to_f32() - dx
+                    let x0 = sx.floor().to_i64()
+                    let fx = sx - x0.to_f32()
+                    let ifx = 1.0f32 - fx
+                    if x0 >= 0i64 && x0 + 1i64 < wi {
+                        let xu = x0.to_u64()
+                        let top = src_data[r0 + xu] * ifx + src_data[r0 + xu + 1u64] * fx
+                        let bot = src_data[r1 + xu] * ifx + src_data[r1 + xu + 1u64] * fx
+                        chunk[dr + x] = top * ify + bot * fy
+                    } else {
+                        let v00 = sample_2d_gray(src, x0, y0, mode)
+                        let v10 = sample_2d_gray(src, x0 + 1i64, y0, mode)
+                        let v01 = sample_2d_gray(src, x0, y0 + 1i64, mode)
+                        let v11 = sample_2d_gray(src, x0 + 1i64, y0 + 1i64, mode)
+                        let top = v00 * ifx + v10 * fx
+                        let bot = v01 * ifx + v11 * fx
+                        chunk[dr + x] = top * ify + bot * fy
+                    }
+                }
+            } else {
+                for x in 0..w {
+                    let sx = x.to_f32() - dx
+                    let x0 = sx.floor().to_i64()
+                    let fx = sx - x0.to_f32()
+                    let ifx = 1.0f32 - fx
+                    let v00 = sample_2d_gray(src, x0, y0, mode)
+                    let v10 = sample_2d_gray(src, x0 + 1i64, y0, mode)
+                    let v01 = sample_2d_gray(src, x0, y0 + 1i64, mode)
+                    let v11 = sample_2d_gray(src, x0 + 1i64, y0 + 1i64, mode)
+                    let top = v00 * ifx + v10 * fx
+                    let bot = v01 * ifx + v11 * fx
+                    chunk[dr + x] = top * ify + bot * fy
+                }
+            }
+        }
+    }
+    GrayImg { w, h, data: out }
+}
+
+/// Backward bilinear shift: out[y, x] = src[y - dy, x - dx].
+@overflow(wrap)
+pub fn shift_gray(src: GrayImg, dx: f32, dy: f32, mode: BorderMode) -> GrayImg {
+    if dx.abs() < 1e-5f32 && dy.abs() < 1e-5f32 { return src.clone() }
+    let w = src.w
+    let h = src.h
+    let out = GrayImg.zeros(w, h)
+    for y in 0..h {
+        let sy = y.to_f32() - dy
+        let y0 = sy.floor().to_i64()
+        let fy = sy - y0.to_f32()
+        for x in 0..w {
+            let sx = x.to_f32() - dx
+            let x0 = sx.floor().to_i64()
+            let fx = sx - x0.to_f32()
+            let v00 = sample_2d_gray(src, x0, y0, mode)
+            let v10 = sample_2d_gray(src, x0 + 1i64, y0, mode)
+            let v01 = sample_2d_gray(src, x0, y0 + 1i64, mode)
+            let v11 = sample_2d_gray(src, x0 + 1i64, y0 + 1i64, mode)
+            let top = v00 * (1.0f32 - fx) + v10 * fx
+            let bot = v01 * (1.0f32 - fx) + v11 * fx
+            out.data[y * w + x] = top * (1.0f32 - fy) + bot * fy
+        }
+    }
+    out
+}
+
+@inline
+pub fn sample_2d_gray(src: GrayImg, xi: i64, yi: i64, mode: BorderMode) -> f32 {
+    let wi = src.w.to_i64()
+    let hi = src.h.to_i64()
+    if xi >= 0i64 && xi < wi && yi >= 0i64 && yi < hi {
+        return src.data[yi.to_u64() * src.w + xi.to_u64()]
+    }
+    match mode {
+        .Constant(c) => c
+        .Nearest => {
+            let cx = clamp_i64(xi, 0i64, wi - 1i64).to_u64()
+            let cy = clamp_i64(yi, 0i64, hi - 1i64).to_u64()
+            src.data[cy * src.w + cx]
+        }
+        .Reflect => src.data[reflect_index(yi, src.h) * src.w + reflect_index(xi, src.w)]
+        .Wrap => src.data[wrap_index(yi, src.h) * src.w + wrap_index(xi, src.w)]
+    }
+}
+
+@inline
+pub fn sample_bilinear_gray(src: GrayImg, fx: f32, fy: f32, mode: BorderMode) -> f32 {
+    let x0 = fx.floor().to_i64()
+    let y0 = fy.floor().to_i64()
+    let tx = fx - x0.to_f32()
+    let ty = fy - y0.to_f32()
+    let v00 = sample_2d_gray(src, x0, y0, mode)
+    let v10 = sample_2d_gray(src, x0 + 1i64, y0, mode)
+    let v01 = sample_2d_gray(src, x0, y0 + 1i64, mode)
+    let v11 = sample_2d_gray(src, x0 + 1i64, y0 + 1i64, mode)
+    let top = v00 * (1.0f32 - tx) + v10 * tx
+    let bot = v01 * (1.0f32 - tx) + v11 * tx
+    top * (1.0f32 - ty) + bot * ty
+}
+
+@inline
+pub fn sample_bilinear_rgb(src: RgbImg, fx: f32, fy: f32, oob: [f32; 3]) -> [f32; 3] {
+    let x0 = fx.floor().to_i64()
+    let y0 = fy.floor().to_i64()
+    let wi = src.w.to_i64()
+    let hi = src.h.to_i64()
+    if x0 < -1i64 || y0 < -1i64 || x0 >= wi || y0 >= hi {
+        return oob
+    }
+    let tx = fx - x0.to_f32()
+    let ty = fy - y0.to_f32()
+    let p00 = sample_rgb_oob(src, x0, y0, oob)
+    let p10 = sample_rgb_oob(src, x0 + 1i64, y0, oob)
+    let p01 = sample_rgb_oob(src, x0, y0 + 1i64, oob)
+    let p11 = sample_rgb_oob(src, x0 + 1i64, y0 + 1i64, oob)
+    [
+        (p00[0] * (1.0f32 - tx) + p10[0] * tx) * (1.0f32 - ty) + (p01[0] * (1.0f32 - tx) + p11[0] * tx) * ty,
+        (p00[1] * (1.0f32 - tx) + p10[1] * tx) * (1.0f32 - ty) + (p01[1] * (1.0f32 - tx) + p11[1] * tx) * ty,
+        (p00[2] * (1.0f32 - tx) + p10[2] * tx) * (1.0f32 - ty) + (p01[2] * (1.0f32 - tx) + p11[2] * tx) * ty,
+    ]
+}
+
+@inline
+priv fn sample_rgb_oob(src: RgbImg, xi: i64, yi: i64, oob: [f32; 3]) -> [f32; 3] {
+    if xi < 0i64 || yi < 0i64 || xi >= src.w.to_i64() || yi >= src.h.to_i64() {
+        return oob
+    }
+    src.get(xi.to_u64(), yi.to_u64())
+}
+
+/// Zero-mean, unit-std smooth Gaussian noise with anisotropic sigma `(sigma_px * ay, sigma_px * ax)`.
+pub fn smooth_noise(
+    h: u64,
+    w: u64,
+    sigma_px: f32,
+    aniso_y: f32,
+    aniso_x: f32,
+    mut rng: Prng,
+) -> GrayImg needs { std.tasks.Tasks } {
+    if w == 0u64 || h == 0u64 { return GrayImg.zeros(w, h) }
+    let sy = max_f32(sigma_px * aniso_y, 0.0f32)
+    let sx = max_f32(sigma_px * aniso_x, 0.0f32)
+    let fy = max_u64((sy / 2.5f32).floor().to_u64(), 1u64)
+    let fx = max_u64((sx / 2.5f32).floor().to_u64(), 1u64)
+    let sw = if fx > 1u64 { w / fx + 2u64 } else { w }
+    let sh = if fy > 1u64 { h / fy + 2u64 } else { h }
+
+    let base_seed = rng.next_u64()
+    let raw = Vec.filled<f32>(sw * sh, 0.0f32)
+    let chunk_rows = max_u64(1u64, min_u64(32u64, (sh + 7u64) / 8u64))
+    std.tasks.par_for_chunks_mut(mut raw, chunk_rows * sw) { ci, mut chunk =>
+        let rows = chunk.len() / sw
+        let y0 = ci * chunk_rows
+        for r in 0..rows {
+            let rr = row_rng(base_seed, y0 + r)
+            let off = r * sw
+            for x in 0..sw {
+                chunk[off + x] = rr.normal_f32()
+            }
+        }
+    }
+    let grid = GrayImg { w: sw, h: sh, data: raw }
+    let esy = sy / fy.to_f32()
+    let esx = sx / fx.to_f32()
+    let smoothed = if esy > 0.15f32 || esx > 0.15f32 {
+        gaussian_filter_gray_xy(grid, if esy > 0.15f32 { esy } else { 0.0f32 }, if esx > 0.15f32 { esx } else { 0.0f32 }, .Wrap)
+    } else {
+        grid
+    }
+    // Standardize on the small grid BEFORE upsampling (zero full-res stats passes!)
+    let (m, sd) = smoothed.mean_std_f64()
+    let mf = m.to_f32()
+    let invf = if sd > 1e-8 { (1.0 / sd).to_f32() } else { 1.0f32 }
+    let sm_chunk = max_u64(4096u64, smoothed.data.len() / 16u64)
+    std.tasks.par_for_chunks_mut(mut smoothed.data, sm_chunk) { _, mut chunk =>
+        let vm = std.simd.f32x4.splat(mf)
+        let vi = std.simd.f32x4.splat(invf)
+        let k: u64 = 0u64
+        while k + 4u64 <= chunk.len() {
+            let v = std.simd.f32x4.load_slice(chunk, k)
+            std.simd.f32x4.store_slice(std.simd.f32x4.mul(v - vm, vi), mut chunk, k)
+            k = k + 4u64
+        }
+        while k < chunk.len() {
+            chunk[k] = (chunk[k] - mf) * invf
+            k = k + 1u64
+        }
+    }
+    if sw != w || sh != h {
+        resize_bilinear_gray_par(smoothed, w, h)
+    } else {
+        smoothed
+    }
+}
+
+// ============================================================================
+// Raster Drawing Primitives (for fibres, inclusions, creases, foxing)
+// ============================================================================
+
+pub fn draw_polyline_aliased_max(mut dst: GrayImg, pts: [(f32, f32)], val: f32) {
+    if pts.len() < 2u64 { return }
+    let wi = dst.w.to_i64()
+    let hi = dst.h.to_i64()
+    for i in 0..(pts.len() - 1u64) {
+        let x0 = pts[i].0.round().to_i64()
+        let y0 = pts[i].1.round().to_i64()
+        let x1 = pts[i + 1u64].0.round().to_i64()
+        let y1 = pts[i + 1u64].1.round().to_i64()
+        let dx = if x1 >= x0 { x1 - x0 } else { x0 - x1 }
+        let dy = -(if y1 >= y0 { y1 - y0 } else { y0 - y1 })
+        let sx = if x0 < x1 { 1i64 } else { -1i64 }
+        let sy = if y0 < y1 { 1i64 } else { -1i64 }
+        let err = dx + dy
+        let cx = x0
+        let cy = y0
+        loop {
+            if cx >= 0i64 && cx < wi && cy >= 0i64 && cy < hi {
+                let idx = cy.to_u64() * dst.w + cx.to_u64()
+                if val > dst.data[idx] { dst.data[idx] = val }
+            }
+            if cx == x1 && cy == y1 { break }
+            let e2 = 2i64 * err
+            if e2 >= dy {
+                err = err + dy
+                cx = cx + sx
+            }
+            if e2 <= dx {
+                err = err + dx
+                cy = cy + sy
+            }
+        }
+    }
+}
+
+pub fn draw_polyline_max(mut dst: GrayImg, pts: [(f32, f32)], width_px: f32, val: f32) {
+    if pts.len() < 2u64 { return }
+    let rad = max_f32(width_px * 0.5f32, 0.5f32)
+    let wi = dst.w.to_i64()
+    let hi = dst.h.to_i64()
+    for i in 0..(pts.len() - 1u64) {
+        let (x0, y0) = pts[i]
+        let (x1, y1) = pts[i + 1u64]
+        let min_x = clamp_i64((min_f32(x0, x1) - rad - 1.5f32).floor().to_i64(), 0i64, wi - 1i64)
+        let max_x = clamp_i64((max_f32(x0, x1) + rad + 1.5f32).ceil().to_i64(), 0i64, wi - 1i64)
+        let min_y = clamp_i64((min_f32(y0, y1) - rad - 1.5f32).floor().to_i64(), 0i64, hi - 1i64)
+        let max_y = clamp_i64((max_f32(y0, y1) + rad + 1.5f32).ceil().to_i64(), 0i64, hi - 1i64)
+        let vx = x1 - x0
+        let vy = y1 - y0
+        let len2 = max_f32(vx * vx + vy * vy, 1e-8f32)
+        for y in min_y..=max_y {
+            let py = y.to_f32() + 0.5f32
+            let row = y.to_u64() * dst.w
+            for x in min_x..=max_x {
+                let px = x.to_f32() + 0.5f32
+                let t = clamp_f32(((px - x0) * vx + (py - y0) * vy) / len2, 0.0f32, 1.0f32)
+                let dx = px - (x0 + t * vx)
+                let dy = py - (y0 + t * vy)
+                let d = (dx * dx + dy * dy).sqrt()
+                let cov = clamp_f32(rad + 0.5f32 - d, 0.0f32, 1.0f32) * val
+                let idx = row + x.to_u64()
+                if cov > dst.data[idx] { dst.data[idx] = cov }
+            }
+        }
+    }
+}
+
+pub fn draw_polygon_fill(mut dst: GrayImg, pts: [(f32, f32)], val: f32) {
+    let n = pts.len()
+    if n < 3u64 || dst.w == 0u64 || dst.h == 0u64 { return }
+    let min_y = pts[0].1
+    let max_y = pts[0].1
+    for p in pts {
+        if p.1 < min_y { min_y = p.1 }
+        if p.1 > max_y { max_y = p.1 }
+    }
+    let y0 = clamp_i64(min_y.floor().to_i64(), 0i64, dst.h.to_i64() - 1i64).to_u64()
+    let y1 = clamp_i64(max_y.ceil().to_i64(), 0i64, dst.h.to_i64() - 1i64).to_u64()
+    let xs = Vec.with_capacity<f32>(n)
+    for y in y0..=y1 {
+        let sy = y.to_f32() + 0.5f32
+        xs.clear()
+        for i in 0..n {
+            let j = if i + 1u64 < n { i + 1u64 } else { 0u64 }
+            let (ax, ay) = pts[i]
+            let (bx, by) = pts[j]
+            if (ay <= sy && by > sy) || (by <= sy && ay > sy) {
+                let t = (sy - ay) / (by - ay)
+                xs.push(ax + t * (bx - ax))
+            }
+        }
+        xs.sort_by { (a: f32, b: f32) -> std.Ordering =>
+            if a < b { std.Ordering.Less }
+            else if a > b { std.Ordering.Greater }
+            else { std.Ordering.Equal }
+        }
+        let k: u64 = 0u64
+        let row = y * dst.w
+        while k + 1u64 < xs.len() {
+            let x_start = clamp_i64(xs[k].ceil().to_i64(), 0i64, dst.w.to_i64() - 1i64).to_u64()
+            let x_end = clamp_i64(xs[k + 1u64].floor().to_i64(), 0i64, dst.w.to_i64() - 1i64).to_u64()
+            if xs[k] <= xs[k + 1u64] {
+                for x in x_start..=x_end {
+                    let idx = row + x
+                    if val > dst.data[idx] { dst.data[idx] = val }
+                }
+            }
+            k = k + 2u64
+        }
+    }
+}
+
+pub fn draw_ellipse_fill(mut dst: GrayImg, cx: f32, cy: f32, rx: f32, ry: f32, val: f32) {
+    if rx <= 0.0f32 || ry <= 0.0f32 || dst.w == 0u64 || dst.h == 0u64 { return }
+    let wi = dst.w.to_i64()
+    let hi = dst.h.to_i64()
+    let x0 = clamp_i64((cx - rx - 1.0f32).floor().to_i64(), 0i64, wi - 1i64).to_u64()
+    let x1 = clamp_i64((cx + rx + 1.0f32).ceil().to_i64(), 0i64, wi - 1i64).to_u64()
+    let y0 = clamp_i64((cy - ry - 1.0f32).floor().to_i64(), 0i64, hi - 1i64).to_u64()
+    let y1 = clamp_i64((cy + ry + 1.0f32).ceil().to_i64(), 0i64, hi - 1i64).to_u64()
+    let inv_rx = 1.0f32 / rx
+    let inv_ry = 1.0f32 / ry
+    for y in y0..=y1 {
+        let dy = (y.to_f32() + 0.5f32 - cy) * inv_ry
+        let dy2 = dy * dy
+        let row = y * dst.w
+        for x in x0..=x1 {
+            let dx = (x.to_f32() + 0.5f32 - cx) * inv_rx
+            if dx * dx + dy2 <= 1.0f32 {
+                let idx = row + x
+                if val > dst.data[idx] { dst.data[idx] = val }
+            }
+        }
+    }
+}
+
+// ============================================================================
+// Image Codecs (Blood `image` pkg), Raw f32 & NPZ Texture Banks (`zip` pkg)
+// ============================================================================
+
+pub fn load_rgba_image(path: str) -> (RgbImg, GrayImg) needs { std.sys.Fs } fails { PapelError } {
+    let bytes = try { std.sys.Fs.read(path)? } catch { e => fail err("failed to read image '$path': $e") }
+    let caps = image.Caps { max_pixels: 100000000u64, max_chunks: 100000u64 }
+    let img = try { image.decode(bytes, caps)? } catch { e => fail err("failed to decode image '$path': $e") }
+    let w = img.w.to_u64()
+    let h = img.h.to_u64()
+    let n = w * h
+    let rgb = Vec.with_capacity<f32>(n * 3u64)
+    let alpha = Vec.with_capacity<f32>(n)
+    let inv = 1.0f32 / 255.0f32
+    for i in 0..n {
+        let j = i * 4u64
+        rgb.push(img.pixels[j].to_f32() * inv)
+        rgb.push(img.pixels[j + 1u64].to_f32() * inv)
+        rgb.push(img.pixels[j + 2u64].to_f32() * inv)
+        alpha.push(img.pixels[j + 3u64].to_f32() * inv)
+    }
+    (RgbImg { w, h, data: rgb }, GrayImg { w, h, data: alpha })
+}
+
+pub fn load_rgb_image(path: str) -> RgbImg needs { std.sys.Fs } fails { PapelError } {
+    let (rgb, alpha) = load_rgba_image(path)?
+    let n = rgb.w * rgb.h
+    for i in 0..n {
+        let a = alpha.data[i]
+        if a < 1.0f32 {
+            let j = i * 3u64
+            rgb.data[j] = rgb.data[j] * a + (1.0f32 - a)
+            rgb.data[j + 1u64] = rgb.data[j + 1u64] * a + (1.0f32 - a)
+            rgb.data[j + 2u64] = rgb.data[j + 2u64] * a + (1.0f32 - a)
+        }
+    }
+    rgb
+}
+
+pub fn rgb_to_rgba8_bytes(img: RgbImg) -> Vec<u8> {
+    let n = img.w * img.h
+    let out = Vec.with_capacity<u8>(n * 4u64)
+    for i in 0..n {
+        let j = i * 3u64
+        out.push((clamp_f32(img.data[j], 0.0f32, 1.0f32) * 255.0f32).round().to_u8())
+        out.push((clamp_f32(img.data[j + 1u64], 0.0f32, 1.0f32) * 255.0f32).round().to_u8())
+        out.push((clamp_f32(img.data[j + 2u64], 0.0f32, 1.0f32) * 255.0f32).round().to_u8())
+        out.push(255u8)
+    }
+    out
+}
+
+pub fn encode_png_bytes(img: RgbImg) -> Vec<u8> fails { PapelError } {
+    let rgba = rgb_to_rgba8_bytes(img)
+    let im = image.Image { w: img.w.to_u32(), h: img.h.to_u32(), pixels: rgba }
+    try { image.png_encode(im)? } catch { e => fail err("PNG encode failed: $e") }
+}
+
+pub fn encode_jpeg_bytes(img: RgbImg, quality: u8) -> Vec<u8> fails { PapelError } {
+    let q = clamp_u64(quality.to_u64(), 1u64, 100u64).to_u32()
+    let rgba = rgb_to_rgba8_bytes(img)
+    let im = image.Image { w: img.w.to_u32(), h: img.h.to_u32(), pixels: rgba }
+    if q >= 90u32 {
+        try { image.jpeg_encode(im, q)? } catch { e => fail err("JPEG encode failed: $e") }
+    } else {
+        try { image.jpeg_encode_420(im, q)? } catch { e => fail err("JPEG 4:2:0 encode failed: $e") }
+    }
+}
+
+pub fn save_rgb_image(img: RgbImg, path: str, quality: u8) needs { std.sys.Fs } fails { PapelError } {
+    let lower = ascii_lower(path)
+    let encoded = if lower.ends_with(".png") {
+        encode_png_bytes(img)?
+    } else if lower.ends_with(".webp") {
+        let rgba = rgb_to_rgba8_bytes(img)
+        let im = image.Image { w: img.w.to_u32(), h: img.h.to_u32(), pixels: rgba }
+        try { image.webp_encode(im)? } catch { e => fail err("WebP encode failed: $e") }
+    } else {
+        encode_jpeg_bytes(img, quality)?
+    }
+    let parent = try { std.path.parent(path)? } catch { _ => "" }
+    if !parent.is_empty() && parent != "." {
+        try { std.sys.Fs.make_dir_all(parent)? } catch { _ => () }
+    }
+    try { std.sys.Fs.write(path, encoded)? } catch { e => fail err("failed to write image '$path': $e") }
+}
+
+pub fn jpeg_roundtrip(img: RgbImg, quality: u8) -> RgbImg fails { PapelError } {
+    let encoded = encode_jpeg_bytes(img, quality)?
+    let caps = image.Caps { max_pixels: 100000000u64, max_chunks: 100000u64 }
+    let dec = try { image.decode(encoded, caps)? } catch { e => fail err("JPEG roundtrip decode failed: $e") }
+    let w = dec.w.to_u64()
+    let h = dec.h.to_u64()
+    let n = w * h
+    let data = Vec.with_capacity<f32>(n * 3u64)
+    let inv = 1.0f32 / 255.0f32
+    for i in 0..n {
+        let j = i * 4u64
+        data.push(dec.pixels[j].to_f32() * inv)
+        data.push(dec.pixels[j + 1u64].to_f32() * inv)
+        data.push(dec.pixels[j + 2u64].to_f32() * inv)
+    }
+    RgbImg { w, h, data }
+}
+
+pub fn load_f32_gray(path: str, w: u64, h: u64) -> GrayImg needs { std.sys.Fs } fails { PapelError } {
+    let bytes = try { std.sys.Fs.read(path)? } catch { e => fail err("failed to read f32 plane '$path': $e") }
+    let expected = w * h * 4u64
+    if bytes.len() != expected {
+        fail err("f32 plane '$path' has ${bytes.len()} bytes, expected $expected")
+    }
+    let data = Vec.with_capacity<f32>(w * h)
+    for i in 0..(w * h) {
+        let o = i * 4u64
+        let bits = bytes[o].to_u32()
+            | (bytes[o + 1u64].to_u32() << 8u32)
+            | (bytes[o + 2u64].to_u32() << 16u32)
+            | (bytes[o + 3u64].to_u32() << 24u32)
+        data.push(f32.from_bits(bits))
+    }
+    GrayImg { w, h, data }
+}
+
+/// Load a NumPy `.npz` paper texture bank via Blood's `zip` package.
+pub fn load_npz_bank(path: str) -> TextureBank needs { std.sys.Fs } fails { PapelError } {
+    let raw = try { std.sys.Fs.read(path)? } catch { e => fail err("failed to read npz bank '$path': $e") }
+    let arch = try { zip.Archive.from_bytes(raw)? } catch { e => fail err("invalid zip/npz '$path': $e") }
+    let opts = zip.Options.default()
+
+    let ppmm: Option<f32> = if arch.find("ppmm.npy").is_some() {
+        let b = try { arch.bytes("ppmm.npy", opts)? } catch { e => fail err("npz ppmm.npy: $e") }
+        let (shape, vals) = parse_npy_f32(b)?
+        let _ = shape
+        if vals.is_empty() { .None } else { .Some(vals[0]) }
+    } else {
+        .None
+    }
+
+    let (shape, floats) = if arch.find("patches_u8.npy").is_some() {
+        let pb = try { arch.bytes("patches_u8.npy", opts)? } catch { e => fail err("npz patches_u8.npy: $e") }
+        let lb = try { arch.bytes("lo.npy", opts)? } catch { e => fail err("npz lo.npy: $e") }
+        let sb = try { arch.bytes("step.npy", opts)? } catch { e => fail err("npz step.npy: $e") }
+        let (_, lo_v) = parse_npy_f32(lb)?
+        let (_, step_v) = parse_npy_f32(sb)?
+        let lo = if lo_v.is_empty() { 0.0f32 } else { lo_v[0] }
+        let step = if step_v.is_empty() { 1.0f32 } else { step_v[0] }
+        let (sh, raw_u8) = parse_npy_u8(pb)?
+        let out = Vec.with_capacity<f32>(raw_u8.len())
+        for byte in raw_u8 {
+            out.push(byte.to_f32() * step + lo)
+        }
+        (sh, out)
+    } else {
+        let pb = try { arch.bytes("patches.npy", opts)? } catch { e => fail err("npz missing patches.npy: $e") }
+        parse_npy_f32(pb)?
+    }
+
+    if shape.len() != 4u64 || shape[3] != 3u64 {
+        fail err("npz bank '$path' expected shape (N, H, W, 3)")
+    }
+    let count = shape[0]
+    let ph = shape[1]
+    let pw = shape[2]
+    let stride = ph * pw * 3u64
+    let patches = Vec.with_capacity<RgbImg>(count)
+    for k in 0..count {
+        let base = k * stride
+        let pdata = Vec.with_capacity<f32>(stride)
+        let m0 = 0.0
+        let m1 = 0.0
+        let m2 = 0.0
+        let npix = ph * pw
+        for i in 0..npix {
+            let o = base + i * 3u64
+            let r = floats[o]
+            let g = floats[o + 1u64]
+            let b = floats[o + 2u64]
+            m0 = m0 + r.to_f64()
+            m1 = m1 + g.to_f64()
+            m2 = m2 + b.to_f64()
+            pdata.push(r)
+            pdata.push(g)
+            pdata.push(b)
+        }
+        let inv = 1.0 / max_u64(npix, 1u64).to_f64()
+        let mean0 = (m0 * inv).to_f32()
+        let mean1 = (m1 * inv).to_f32()
+        let mean2 = (m2 * inv).to_f32()
+        for i in 0..npix {
+            let o = i * 3u64
+            pdata[o] = pdata[o] - mean0
+            pdata[o + 1u64] = pdata[o + 1u64] - mean1
+            pdata[o + 2u64] = pdata[o + 2u64] - mean2
+        }
+        patches.push(RgbImg { w: pw, h: ph, data: pdata })
+    }
+    TextureBank { patches, ppmm }
+}
+
+priv struct NpyHeader {
+    descr: str
+    shape: Vec<u64>
+    data_offset: u64
+}
+
+priv fn parse_npy_header(b: [u8]) -> NpyHeader fails { PapelError } {
+    if b.len() < 10u64 || b[0] != 0x93u8 || b[1] != 78u8 || b[2] != 85u8 || b[3] != 77u8 || b[4] != 80u8 || b[5] != 89u8 {
+        fail err("invalid .npy magic header")
+    }
+    let major = b[6]
+    let (hdr_len, hdr_start) = if major == 1u8 {
+        let len = b[8].to_u64() | (b[9].to_u64() << 8u64)
+        (len, 10u64)
+    } else {
+        if b.len() < 12u64 { fail err("truncated .npy v2 header") }
+        let len = b[8].to_u64() | (b[9].to_u64() << 8u64) | (b[10].to_u64() << 16u64) | (b[11].to_u64() << 24u64)
+        (len, 12u64)
+    }
+    let data_offset = hdr_start + hdr_len
+    if data_offset > b.len() { fail err("truncated .npy header body") }
+    let hdr_str = try { std.text.from_utf8_slice(b[hdr_start..data_offset])? } catch { _ => fail err("non-utf8 .npy header") }
+    if hdr_str.contains("fortran_order': True") || hdr_str.contains("fortran_order\": True") {
+        fail err("unsupported fortran_order .npy")
+    }
+    let descr = extract_npy_descr(hdr_str)?
+    let shape = extract_npy_shape(hdr_str)?
+    NpyHeader { descr, shape, data_offset }
+}
+
+priv fn extract_npy_descr(hdr: str) -> str fails { PapelError } {
+    let idx = try { hdr.find("descr")? } catch { _ => fail err("missing descr in .npy header") }
+    let rest = hdr[idx + 5u64..hdr.len()]
+    let col = try { rest.find(":")? } catch { _ => fail err("malformed descr in .npy header") }
+    let after = rest[col + 1u64..rest.len()].trim()
+    if after.len() < 2u64 { fail err("empty descr in .npy header") }
+    let q = after.byte(0u64)
+    let inner = after[1..after.len()]
+    let q_str = if q == 39u8 { "'" } else { "\"" }
+    let end = try { inner.find(q_str)? } catch { _ => fail err("unterminated descr in .npy header") }
+    inner[0..end].clone()
+}
+
+priv fn extract_npy_shape(hdr: str) -> Vec<u64> fails { PapelError } {
+    let idx = try { hdr.find("shape")? } catch { _ => fail err("missing shape in .npy header") }
+    let rest = hdr[idx + 5u64..hdr.len()]
+    let lp = try { rest.find("(")? } catch { _ => fail err("missing '(' in .npy shape") }
+    let after = rest[lp + 1u64..rest.len()]
+    let rp = try { after.find(")")? } catch { _ => fail err("missing ')' in .npy shape") }
+    let inside = after[0..rp].trim()
+    let dims: Vec<u64> = []
+    if inside.is_empty() { return dims }
+    for part in inside.split(",") {
+        let p = part.trim()
+        if !p.is_empty() {
+            dims.push(parse_u64_str(p)?)
+        }
+    }
+    dims
+}
+
+priv fn parse_npy_u8(b: [u8]) -> (Vec<u64>, Vec<u8>) fails { PapelError } {
+    let hdr = parse_npy_header(b)?
+    if hdr.descr != "|u1" && hdr.descr != "<u1" && hdr.descr != "u1" {
+        fail err("expected u1 .npy, got '${hdr.descr}'")
+    }
+    let out = b[hdr.data_offset..b.len()].to_vec()
+    (hdr.shape, out)
+}
+
+priv fn parse_npy_f32(b: [u8]) -> (Vec<u64>, Vec<f32>) fails { PapelError } {
+    let hdr = parse_npy_header(b)?
+    let pay = b[hdr.data_offset..b.len()]
+    if hdr.descr == "<f4" {
+        let n = pay.len() / 4u64
+        let out = Vec.with_capacity<f32>(n)
+        for i in 0..n {
+            let o = i * 4u64
+            let bits = pay[o].to_u32() | (pay[o + 1u64].to_u32() << 8u32) | (pay[o + 2u64].to_u32() << 16u32) | (pay[o + 3u64].to_u32() << 24u32)
+            out.push(f32.from_bits(bits))
+        }
+        return (hdr.shape, out)
+    }
+    if hdr.descr == ">f4" {
+        let n = pay.len() / 4u64
+        let out = Vec.with_capacity<f32>(n)
+        for i in 0..n {
+            let o = i * 4u64
+            let bits = (pay[o].to_u32() << 24u32) | (pay[o + 1u64].to_u32() << 16u32) | (pay[o + 2u64].to_u32() << 8u32) | pay[o + 3u64].to_u32()
+            out.push(f32.from_bits(bits))
+        }
+        return (hdr.shape, out)
+    }
+    if hdr.descr == "<f8" {
+        let n = pay.len() / 8u64
+        let out = Vec.with_capacity<f32>(n)
+        for i in 0..n {
+            let o = i * 8u64
+            let bits = pay[o].to_u64()
+                | (pay[o + 1u64].to_u64() << 8u64)
+                | (pay[o + 2u64].to_u64() << 16u64)
+                | (pay[o + 3u64].to_u64() << 24u64)
+                | (pay[o + 4u64].to_u64() << 32u64)
+                | (pay[o + 5u64].to_u64() << 40u64)
+                | (pay[o + 6u64].to_u64() << 48u64)
+                | (pay[o + 7u64].to_u64() << 56u64)
+            out.push(f64.from_bits(bits).to_f32())
+        }
+        return (hdr.shape, out)
+    }
+    if hdr.descr == "|u1" || hdr.descr == "<u1" {
+        let out = Vec.with_capacity<f32>(pay.len())
+        for byte in pay { out.push(byte.to_f32()) }
+        return (hdr.shape, out)
+    }
+    fail err("unsupported .npy dtype '${hdr.descr}'")
+}
+
+pub fn ascii_lower(s: str) -> str {
+    let b: [u8] = s
+    let out = std.bytes.Bytes.with_capacity(b.len())
+    for c in b {
+        if c >= 65u8 && c <= 90u8 {
+            out.push_byte(c + 32u8)
+        } else {
+            out.push_byte(c)
+        }
+    }
+    try { out.to_str()? } catch { _ => s.clone() }
+}
+
+pub fn ascii_upper(s: str) -> str {
+    let b: [u8] = s
+    let out = std.bytes.Bytes.with_capacity(b.len())
+    for c in b {
+        if c >= 97u8 && c <= 122u8 {
+            out.push_byte(c - 32u8)
+        } else {
+            out.push_byte(c)
+        }
+    }
+    try { out.to_str()? } catch { _ => s.clone() }
+}
+
+test "img filters, morphology, edt, and npz bank" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let g = GrayImg.filled(32u64, 32u64, 0.5f32)
+        let b = gaussian_filter_gray(g, 2.0f32, .Reflect)
+        assert (b.get(16u64, 16u64) - 0.5f32).abs() < 1e-4f32
+        let rng = rng_for(7i64, "noise")
+        let n = smooth_noise(32u64, 32u64, 3.0f32, 1.0f32, 1.0f32, mut rng)
+        assert n.mean_f64().abs() < 1e-3
+        assert (n.std_f64() - 1.0).abs() < 1e-2
+
+        // EDT on a 9x9 square with center 1s
+        let mask = Vec.filled<u8>(81u64, 0u8)
+        for y in 2..7u64 {
+            for x in 2..7u64 { mask[y * 9u64 + x] = 1u8 }
+        }
+        let edt = distance_transform_edt(mask, 9u64, 9u64)
+        assert (edt.get(4u64, 4u64) - 3.0f32).abs() < 1e-3f32
+        let (labels, count) = connected_components(mask, 9u64, 9u64, false)
+        assert count == 1u32
+        assert labels[4u64 * 9u64 + 4u64] == 1u32
+    }
+}

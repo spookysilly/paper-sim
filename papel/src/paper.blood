@@ -1,0 +1,796 @@
+namespace papel
+
+pub const AGED_PAPER_LIN: [f32; 3] = [0.80f32, 0.66f32, 0.44f32]
+pub const FOX_SPOT_LIN: [f32; 3] = [0.62f32, 0.42f32, 0.26f32]
+pub const PAPER_BAND_MM: [f32; 7] = [0.0425f32, 0.085f32, 0.17f32, 0.34f32, 0.68f32, 1.36f32, 2.72f32]
+
+pub struct PaperRenderOut {
+    pub img_lin: RgbImg
+    pub relief: GrayImg
+    pub post_tex: Option<RgbImg>
+}
+
+pub fn resolve_bank_path(bank_name: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    if bank_name.is_empty() { return .None }
+    if try { std.sys.Fs.exists(bank_name)? } catch { _ => false } {
+        return .Some(bank_name.clone())
+    }
+    let pdir = presets_dir()
+    let c1 = std.path.join(pdir, bank_name)
+    if try { std.sys.Fs.exists(c1)? } catch { _ => false } { return .Some(c1) }
+    let c2 = std.path.join(std.path.join(pdir, "banks"), "$bank_name.npz")
+    if try { std.sys.Fs.exists(c2)? } catch { _ => false } { return .Some(c2) }
+    let c3 = std.path.join(std.path.join(pdir, "banks"), bank_name)
+    if try { std.sys.Fs.exists(c3)? } catch { _ => false } { return .Some(c3) }
+    .None
+}
+
+/// Stage 1: Synthesize physical paper substrate in linear RGB, relief map, and optional post-optics bank texture.
+@overflow(wrap)
+pub fn render_paper(
+    h: u64,
+    w: u64,
+    ppmm: f32,
+    p: PaperParams,
+    seed: i64,
+    reverse: Option<GrayImg>,
+    block: bool,
+    with_texture: bool,
+) -> PaperRenderOut needs { std.sys.Env, std.sys.Fs, std.tasks.Tasks } {
+    let rng = rng_for(seed, "paper")
+    let n = w * h
+
+    // 1. Base linear RGB color blended toward aged tone
+    let base_lin = srgb_to_linear_rgb(p.color)
+    let base_max = max_f32(base_lin[0], max_f32(base_lin[1], base_lin[2]))
+    let yw = clamp_f32(p.yellowing * 0.55f32, 0.0f32, 1.0f32)
+    let aged = [AGED_PAPER_LIN[0] * base_max, AGED_PAPER_LIN[1] * base_max, AGED_PAPER_LIN[2] * base_max]
+    let col = [
+        lerp_f32(base_lin[0], aged[0], yw),
+        lerp_f32(base_lin[1], aged[1], yw),
+        lerp_f32(base_lin[2], aged[2], yw),
+    ]
+    let img = RgbImg.filled(w, h, col)
+    let lum_mod = GrayImg.zeros(w, h)
+    let blue_mod = GrayImg.zeros(w, h)
+    let relief = GrayImg.zeros(w, h)
+
+    // 2. Paper mottle
+    if p.mottle > 1e-4f32 {
+        let m_noise = smooth_noise(h, w, max_f32(p.mottle_mm * ppmm, 1.0f32), 1.0f32, 1.0f32, mut rng)
+        for i in 0..n {
+            let v = m_noise.data[i] * p.mottle
+            lum_mod.data[i] = lum_mod.data[i] + v
+            blue_mod.data[i] = blue_mod.data[i] + v * 0.6f32
+        }
+    }
+
+    // 3. Optional texture bank
+    let bank_opt: Option<TextureBank> = match p.texture_bank {
+        .Some(bname) if p.texture_bank_mix > 1e-4f32 => {
+            match resolve_bank_path(bname) {
+                .Some(bpath) => try { Option.Some(load_npz_bank(bpath)?) } catch { _ => Option.None }
+                .None => Option.None
+            }
+        }
+        _ => Option.None
+    }
+    let has_bank = bank_opt.is_some()
+    let proc_scale = if has_bank { max_f32(1.0f32 - p.texture_bank_mix, 0.0f32) } else { 1.0f32 }
+
+    // 4. Fine paper grain
+    if p.grain > 1e-4f32 && proc_scale > 1e-4f32 {
+        let sg = p.grain_mm * ppmm * 0.5f32
+        let amp = proc_scale * p.grain * min_f32(sg / 0.45f32, 1.0f32)
+        if amp > 1e-5f32 {
+            let g_noise = smooth_noise(h, w, max_f32(sg, 0.25f32), 1.0f32, 1.0f32, mut rng)
+            for i in 0..n {
+                lum_mod.data[i] = lum_mod.data[i] + g_noise.data[i] * amp
+            }
+        }
+    }
+
+    // 5. Multi-octave paper bands (DoG)
+    let has_octaves = false
+    for k in 0..7u64 {
+        if p.octave_amp[k] > 1e-5f32 { has_octaves = true }
+    }
+    if has_octaves {
+        synth_bands(h, w, ppmm, p.octave_mm, p.octave_amp, p.fine_texture, mut lum_mod, mut rng)
+    }
+
+    // 6. Paper fibres
+    if p.fibres > 1e-4f32 {
+        draw_fibres(h, w, ppmm, p.fibres, p.fibre_length_mm, p.fibre_contrast, mut lum_mod, mut rng)
+    }
+
+    // 7. Inclusions (specks, flecks, shives, hairs)
+    if p.specks > 1e-4f32 || p.flecks > 1e-4f32 || p.shives > 1e-4f32 || p.hairs > 1e-4f32 {
+        draw_inclusions(h, w, ppmm, p, mut lum_mod, mut rng)
+    }
+
+    // 8. Apply luminance & blue modulation (parallel)
+    let lum_v: [f32] = lum_mod.data.view_of()
+    let blue_v: [f32] = blue_mod.data.view_of()
+    let pix_chunk = max_u64(4096u64, (n / 16u64) + 1u64)
+    std.tasks.par_for_chunks_mut(mut img.data, pix_chunk * 3u64) { ci, mut chunk =>
+        let base_px = ci * pix_chunk
+        let np = chunk.len() / 3u64
+        for k in 0..np {
+            let i = base_px + k
+            let lm = clamp_f32(lum_v[i], -0.85f32, 0.50f32)
+            let bm = clamp_f32(blue_v[i], -0.35f32, 0.35f32)
+            let j = k * 3u64
+            chunk[j] = chunk[j] * (1.0f32 + lm)
+            chunk[j + 1u64] = chunk[j + 1u64] * (1.0f32 + lm)
+            chunk[j + 2u64] = chunk[j + 2u64] * (1.0f32 + lm + bm)
+        }
+    }
+
+    // 9. Tint gradient & toning (parallel)
+    if p.tint_gradient > 1e-4f32 {
+        let n1 = smooth_noise(h, w, max_f32(70.0f32 * ppmm, 4.0f32), 1.0f32, 1.0f32, mut rng)
+        let n2 = smooth_noise(h, w, max_f32(40.0f32 * ppmm, 3.0f32), 1.0f32, 1.0f32, mut rng)
+        let aged_lum = max_f32(luminance_rgb(AGED_PAPER_LIN[0], AGED_PAPER_LIN[1], AGED_PAPER_LIN[2]), 1e-4f32)
+        let tr0 = AGED_PAPER_LIN[0] / aged_lum - 1.0f32
+        let tr1 = AGED_PAPER_LIN[1] / aged_lum - 1.0f32
+        let tr2 = AGED_PAPER_LIN[2] / aged_lum - 1.0f32
+        let tg_amt = p.tint_gradient
+        let n1v: [f32] = n1.data.view_of()
+        let n2v: [f32] = n2.data.view_of()
+        std.tasks.par_for_chunks_mut(mut img.data, pix_chunk * 3u64) { ci, mut chunk =>
+            let base_px = ci * pix_chunk
+            let np = chunk.len() / 3u64
+            for k in 0..np {
+                let i = base_px + k
+                let t = clamp_f32((0.6f32 * n1v[i] + 0.4f32 * n2v[i]) * tg_amt, -0.35f32, 0.35f32)
+                let j = k * 3u64
+                chunk[j] = chunk[j] * (1.0f32 + t * tr0)
+                chunk[j + 1u64] = chunk[j + 1u64] * (1.0f32 + t * tr1)
+                chunk[j + 2u64] = chunk[j + 2u64] * (1.0f32 + t * tr2)
+            }
+        }
+    }
+    if p.toning > 1e-4f32 {
+        let t1 = smooth_noise(h, w, max_f32(40.0f32 * ppmm, 3.0f32), 1.0f32, 1.0f32, mut rng)
+        let t2 = smooth_noise(h, w, max_f32(12.0f32 * ppmm, 2.0f32), 1.0f32, 1.0f32, mut rng)
+        let ton = p.toning
+        let t1v: [f32] = t1.data.view_of()
+        let t2v: [f32] = t2.data.view_of()
+        std.tasks.par_for_chunks_mut(mut img.data, pix_chunk * 3u64) { ci, mut chunk =>
+            let base_px = ci * pix_chunk
+            let np = chunk.len() / 3u64
+            for k in 0..np {
+                let i = base_px + k
+                let wgt = clamp_f32(ton * (0.5f32 + 0.35f32 * t1v[i] + 0.25f32 * t2v[i]), 0.0f32, 0.65f32)
+                let j = k * 3u64
+                chunk[j] = lerp_f32(chunk[j], aged[0], wgt)
+                chunk[j + 1u64] = lerp_f32(chunk[j + 1u64], aged[1], wgt)
+                chunk[j + 2u64] = lerp_f32(chunk[j + 2u64], aged[2], wgt)
+            }
+        }
+    }
+
+    // 10. Quilted exemplar texture bank
+    let post_tex: Option<RgbImg> = match bank_opt {
+        .Some(bank) => {
+            let quilted = quilt_bank(h, w, ppmm, bank, has_octaves, p.texture_bank_mix, p.fine_texture, mut rng)
+            if with_texture {
+                .Some(quilted)
+            } else {
+                for i in 0..(n * 3u64) {
+                    img.data[i] = img.data[i] * (1.0f32 + quilted.data[i])
+                }
+                .None
+            }
+        }
+        .None => .None
+    }
+
+    // 11. Page-only edge yellowing (parallel)
+    if !block && p.edge_yellowing > 1e-4f32 {
+        let en = smooth_noise(h, w, max_f32(18.0f32 * ppmm, 2.0f32), 1.0f32, 1.0f32, mut rng)
+        let inv_mm = 1.0f32 / max_f32(p.edge_yellowing_mm, 0.5f32)
+        let inv_ppmm = 1.0f32 / max_f32(ppmm, 0.1f32)
+        let ey = p.edge_yellowing * 0.55f32
+        let env: [f32] = en.data.view_of()
+        let chunk_rows = max_u64(1u64, min_u64(32u64, (h + 15u64) / 16u64))
+        std.tasks.par_for_chunks_mut(mut img.data, chunk_rows * w * 3u64) { ci, mut chunk =>
+            let rows = chunk.len() / (w * 3u64)
+            let y0 = ci * chunk_rows
+            for r in 0..rows {
+                let y = y0 + r
+                let dy = min_u64(y, h - 1u64 - y).to_f32() * inv_ppmm
+                let srow = y * w
+                let drow = r * w * 3u64
+                for x in 0..w {
+                    let dx = min_u64(x, w - 1u64 - x).to_f32() * inv_ppmm
+                    let d_mm = max_f32(min_f32(dx, dy) + env[srow + x] * 3.0f32, 0.0f32)
+                    let wgt = clamp_f32(ey * (-d_mm * inv_mm).exp(), 0.0f32, 0.85f32)
+                    let j = drow + x * 3u64
+                    chunk[j] = lerp_f32(chunk[j], aged[0], wgt)
+                    chunk[j + 1u64] = lerp_f32(chunk[j + 1u64], aged[1], wgt)
+                    chunk[j + 2u64] = lerp_f32(chunk[j + 2u64], aged[2], wgt)
+                }
+            }
+        }
+    }
+
+    // 12. Foxing spots
+    if p.foxing > 1e-4f32 {
+        let area_cm2 = (w.to_f64() / ppmm.to_f64()) * (h.to_f64() / ppmm.to_f64()) / 100.0
+        let count = min_u64(rng.poisson(p.foxing.to_f64() * area_cm2 * 0.45), 2500u64)
+        if count > 0u64 {
+            let fmask = GrayImg.zeros(w, h)
+            let base_r = max_f32(p.foxing_mm * ppmm, 1.0f32)
+            for _ in 0..count {
+                let cx = rng.range_f32(0.0f32, w.to_f32())
+                let cy = rng.range_f32(0.0f32, h.to_f32())
+                let rx = base_r * rng.range_f32(0.35f32, 1.8f32)
+                let ry = rx * rng.range_f32(0.6f32, 1.4f32)
+                let val = rng.range_f32(0.25f32, 0.85f32)
+                draw_ellipse_fill(mut fmask, cx, cy, rx, ry, val)
+            }
+            let blurred = fast_blur_gray(fmask, max_f32(0.25f32 * base_r, 0.6f32), .Reflect)
+            let fnoise = smooth_noise(h, w, max_f32(0.5f32 * base_r, 1.0f32), 1.0f32, 1.0f32, mut rng)
+            let fox = [FOX_SPOT_LIN[0] * base_max, FOX_SPOT_LIN[1] * base_max, FOX_SPOT_LIN[2] * base_max]
+            for i in 0..n {
+                let wgt = clamp_f32(blurred.data[i] * (0.7f32 + 0.3f32 * fnoise.data[i]) * p.foxing * 0.65f32, 0.0f32, 0.75f32)
+                if wgt > 1e-4f32 {
+                    let j = i * 3u64
+                    img.data[j] = lerp_f32(img.data[j], fox[0], wgt)
+                    img.data[j + 1u64] = lerp_f32(img.data[j + 1u64], fox[1], wgt)
+                    img.data[j + 2u64] = lerp_f32(img.data[j + 2u64], fox[2], wgt)
+                }
+            }
+        }
+    }
+
+    // 13. Show-through from reverse side
+    if p.show_through > 1e-4f32 {
+        if reverse is .Some(rev) {
+            let rv = if rev.w == w && rev.h == h { rev.clone() } else { resize_cov(rev, w, h) }
+            let rb = fast_blur_gray(rv, max_f32(p.show_through_mm * ppmm, 0.5f32), .Reflect)
+            let rmod = smooth_noise(h, w, max_f32(15.0f32 * ppmm, 2.0f32), 1.0f32, 1.0f32, mut rng)
+            for i in 0..n {
+                let st = clamp_f32(p.show_through * rb.data[i] * (1.0f32 + 0.15f32 * rmod.data[i]), 0.0f32, 0.5f32)
+                let mult = 1.0f32 - st
+                let j = i * 3u64
+                img.data[j] = img.data[j] * mult
+                img.data[j + 1u64] = img.data[j + 1u64] * mult
+                img.data[j + 2u64] = img.data[j + 2u64] * mult
+            }
+        }
+    }
+
+    // 14. Page-only edge wear & creases
+    if !block && p.edge_wear > 1e-4f32 {
+        let wn = smooth_noise(h, w, max_f32(4.0f32 * ppmm, 1.0f32), 1.0f32, 1.0f32, mut rng)
+        let inv_ppmm = 1.0f32 / max_f32(ppmm, 0.1f32)
+        for y in 0..h {
+            let dy = min_u64(y, h - 1u64 - y).to_f32() * inv_ppmm
+            let row = y * w
+            for x in 0..w {
+                let dx = min_u64(x, w - 1u64 - x).to_f32() * inv_ppmm
+                let d_mm = min_f32(dx, dy)
+                let wgt = p.edge_wear * (-d_mm / 1.2f32).exp() * clamp_f32(0.5f32 + 0.5f32 * wn.data[row + x], 0.0f32, 1.0f32)
+                if wgt > 1e-4f32 {
+                    let j = (row + x) * 3u64
+                    let mult = 1.0f32 - 0.25f32 * wgt
+                    img.data[j] = img.data[j] * mult
+                    img.data[j + 1u64] = img.data[j + 1u64] * mult
+                    img.data[j + 2u64] = img.data[j + 2u64] * mult
+                }
+            }
+        }
+    }
+
+    if p.creases > 0u64 && p.crease_strength > 1e-4f32 {
+        let cn = smooth_noise(h, w, max_f32(6.0f32 * ppmm, 1.5f32), 1.0f32, 1.0f32, mut rng)
+        let crack_n = smooth_noise(h, w, max_f32(0.8f32 * ppmm, 0.8f32), 1.0f32, 1.0f32, mut rng)
+        let inv_ppmm = 1.0f32 / max_f32(ppmm, 0.1f32)
+        for _ in 0..p.creases {
+            let kind = rng.below(3u64)
+            let ang = if kind == 0u64 {
+                rng.range_f32(-0.06f32, 0.06f32) // horizontal
+            } else if kind == 1u64 {
+                PI_F32 * 0.5f32 + rng.range_f32(-0.06f32, 0.06f32) // vertical
+            } else {
+                rng.range_f32(0.3f32, 1.2f32)
+            }
+            let cx = w.to_f32() * rng.range_f32(0.2f32, 0.8f32)
+            let cy = h.to_f32() * rng.range_f32(0.2f32, 0.8f32)
+            let nx = -(ang.sin())
+            let ny = ang.cos()
+            let s = p.crease_strength * rng.range_f32(0.6f32, 1.2f32)
+            for y in 0..h {
+                let row = y * w
+                let yf = y.to_f32() - cy
+                for x in 0..w {
+                    let xf = x.to_f32() - cx
+                    let dist_mm = ((xf * nx + yf * ny) * inv_ppmm + cn.data[row + x] * 0.45f32).abs()
+                    if dist_mm < 15.0f32 {
+                        let r_add = s * (-dist_mm / 2.5f32).exp()
+                        relief.data[row + x] = relief.data[row + x] + r_add
+                        if dist_mm < 0.8f32 {
+                            let crack = 1.0f32 + 0.06f32 * s * (-(dist_mm / 0.12f32) * (dist_mm / 0.12f32)).exp() * clamp_f32(0.5f32 + 0.5f32 * crack_n.data[row + x], 0.0f32, 1.0f32)
+                            let j = (row + x) * 3u64
+                            img.data[j] = img.data[j] * crack
+                            img.data[j + 1u64] = img.data[j + 1u64] * crack
+                            img.data[j + 2u64] = img.data[j + 2u64] * crack
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Final linear clamp [0, 1.2] (parallel)
+    let cl_chunk = max_u64(16384u64, (img.data.len() / 16u64) + 1u64)
+    std.tasks.par_for_chunks_mut(mut img.data, cl_chunk) { _, mut chunk =>
+        for k in 0..chunk.len() {
+            chunk[k] = clamp_f32(chunk[k], 0.0f32, 1.2f32)
+        }
+    }
+
+    PaperRenderOut { img_lin: img, relief, post_tex }
+}
+
+@overflow(wrap)
+priv fn synth_bands(
+    h: u64,
+    w: u64,
+    ppmm: f32,
+    octave_mm: [f32; 7],
+    octave_amp: [f32; 7],
+    fine_texture: f32,
+    mut lum_mod: GrayImg,
+    mut rng: Prng,
+) needs { std.tasks.Tasks } {
+    let n = w * h
+    let lm_chunk = max_u64(8192u64, (n / 16u64) + 1u64)
+    for k in 0..7u64 {
+        let amp = octave_amp[k]
+        if amp <= 1e-5f32 { continue }
+        let smm = octave_mm[k]
+        let s = smm * ppmm
+        if s < 0.25f32 { continue }
+        let f = max_u64((s / 2.5f32).floor().to_u64(), 1u64)
+        let sw = max_u64(w / f + 2u64, 4u64)
+        let sh = max_u64(h / f + 2u64, 4u64)
+        let raw_data = Vec.filled<f32>(sw * sh, 0.0f32)
+        let base_seed = rng.next_u64()
+        let chunk_rows = max_u64(1u64, min_u64(32u64, (sh + 15u64) / 16u64))
+        std.tasks.par_for_chunks_mut(mut raw_data, chunk_rows * sw) { ci, mut chunk =>
+            let rows = chunk.len() / sw
+            let y0 = ci * chunk_rows
+            for r in 0..rows {
+                let rr = row_rng(base_seed, y0 + r)
+                let off = r * sw
+                for x in 0..sw { chunk[off + x] = rr.normal_f32() }
+            }
+        }
+        let raw = GrayImg { w: sw, h: sh, data: raw_data }
+        let es = s / f.to_f32()
+        let g1 = gaussian_filter_gray(raw, es, .Reflect)
+        let g2 = gaussian_filter_gray(g1, es * 1.7320508f32, .Reflect)
+        let dog_data = Vec.filled<f32>(sw * sh, 0.0f32)
+        let g1v: [f32] = g1.data.view_of()
+        let g2v: [f32] = g2.data.view_of()
+        let nonlin = s >= 1.5f32
+        let dchunk = max_u64(4096u64, ((sw * sh) / 16u64) + 1u64)
+        std.tasks.par_for_chunks_mut(mut dog_data, dchunk) { ci, mut chunk =>
+            let base = ci * dchunk
+            for i in 0..chunk.len() {
+                let v = g1v[base + i] - g2v[base + i]
+                chunk[i] = if nonlin { v * v.abs().sqrt().sqrt() } else { v }
+            }
+        }
+        let dog = GrayImg { w: sw, h: sh, data: dog_data }
+        // Measure std on the small grid BEFORE upsampling (zero full-res stats pass!)
+        let sd = max_f64(dog.std_f64(), 1e-6)
+        let fine_scale = if smm < 0.1f32 { fine_texture } else { 1.0f32 }
+        let gain = ((amp * min_f32(s / 0.5f32, 1.0f32) * fine_scale).to_f64() / sd).to_f32()
+        let up = if sw != w || sh != h { resize_bilinear_gray_par(dog, w, h) } else { dog }
+        let upv: [f32] = up.data.view_of()
+        std.tasks.par_for_chunks_mut(mut lum_mod.data, lm_chunk) { ci, mut chunk =>
+            let base = ci * lm_chunk
+            let vgain = std.simd.f32x4.splat(gain)
+            let i: u64 = 0u64
+            while i + 4u64 <= chunk.len() {
+                let a = std.simd.f32x4.load_slice(upv, base + i)
+                let c = std.simd.f32x4.load_slice(chunk, i)
+                std.simd.f32x4.store_slice(std.simd.f32x4.fma(a, vgain, c), mut chunk, i)
+                i = i + 4u64
+            }
+            while i < chunk.len() {
+                chunk[i] = chunk[i] + upv[base + i] * gain
+                i = i + 1u64
+            }
+        }
+    }
+}
+
+priv fn draw_fibres(
+    h: u64,
+    w: u64,
+    ppmm: f32,
+    density: f32,
+    length_mm: f32,
+    contrast: f32,
+    mut lum_mod: GrayImg,
+    mut rng: Prng,
+) needs { std.tasks.Tasks } {
+    let area_mm2 = (w.to_f64() / ppmm.to_f64()) * (h.to_f64() / ppmm.to_f64())
+    let count = min_u64((density.to_f64() * area_mm2 * 0.35).round().to_u64(), 400000u64)
+    if count == 0u64 { return }
+    let pos = GrayImg.zeros(w, h)
+    let neg = GrayImg.zeros(w, h)
+    let len_px = max_f32(length_mm * ppmm, 1.5f32)
+    for k in 0..count {
+        let x0 = rng.range_f32(0.0f32, w.to_f32())
+        let y0 = rng.range_f32(0.0f32, h.to_f32())
+        let ang = if rng.next_f32() < 0.70f32 {
+            rng.normal_f32() * 0.45f32
+        } else {
+            rng.range_f32(0.0f32, TAU_F32)
+        }
+        let l1 = len_px * rng.range_f32(0.3f32, 0.7f32)
+        let l2 = len_px * rng.range_f32(0.3f32, 0.7f32)
+        let x1 = x0 + ang.cos() * l1
+        let y1 = y0 + ang.sin() * l1
+        let ang2 = ang + rng.normal_f32() * 0.35f32
+        let x2 = x1 + ang2.cos() * l2
+        let y2 = y1 + ang2.sin() * l2
+        let pts = [(x0, y0), (x1, y1), (x2, y2)]
+        let val = rng.range_f32(0.4f32, 1.0f32)
+        if (k & 1u64) == 0u64 {
+            draw_polyline_aliased_max(mut pos, pts, val)
+        } else {
+            draw_polyline_aliased_max(mut neg, pts, val)
+        }
+    }
+    let bsig = if ppmm >= 8.0f32 { 0.45f32 } else { 0.30f32 }
+    let pb = gaussian_filter_gray(pos, bsig, .Reflect)
+    let nb = gaussian_filter_gray(neg, bsig, .Reflect)
+    for i in 0..(w * h) {
+        lum_mod.data[i] = lum_mod.data[i] + contrast * (pb.data[i] - nb.data[i])
+    }
+}
+
+priv fn draw_inclusions(
+    h: u64,
+    w: u64,
+    ppmm: f32,
+    p: PaperParams,
+    mut lum_mod: GrayImg,
+    mut rng: Prng,
+) needs { std.tasks.Tasks } {
+    let area_cm2 = (w.to_f64() / ppmm.to_f64()) * (h.to_f64() / ppmm.to_f64()) / 100.0
+    // Dark specks
+    if p.specks > 1e-4f32 {
+        let count = min_u64(rng.poisson(p.specks.to_f64() * area_cm2), 50000u64)
+        let rad = max_f32(p.speck_mm * ppmm * 0.5f32, 0.6f32)
+        let marks = GrayImg.zeros(w, h)
+        let last_x = w.to_f32() * 0.5f32
+        let last_y = h.to_f32() * 0.5f32
+        for _ in 0..count {
+            let (cx, cy) = if rng.next_f32() < p.speck_clustering {
+                let spread = rng.range_f32(1.0f32, 4.0f32) * ppmm
+                (clamp_f32(last_x + rng.normal_f32() * spread, 0.0f32, w.to_f32() - 1.0f32),
+                 clamp_f32(last_y + rng.normal_f32() * spread, 0.0f32, h.to_f32() - 1.0f32))
+            } else {
+                (rng.range_f32(0.0f32, w.to_f32()), rng.range_f32(0.0f32, h.to_f32()))
+            }
+            last_x = cx
+            last_y = cy
+            let r = rad * rng.range_f32(0.5f32, 1.8f32)
+            let v = rng.range_f32(0.45f32, 1.0f32)
+            draw_ellipse_fill(mut marks, cx, cy, r, r * rng.range_f32(0.5f32, 1.4f32), v)
+        }
+        if count > 0u64 {
+            let b = gaussian_filter_gray(marks, max_f32(0.4f32 * rad, 0.35f32), .Reflect)
+            for i in 0..(w * h) {
+                lum_mod.data[i] = lum_mod.data[i] - p.speck_contrast * b.data[i]
+            }
+        }
+    }
+    // Light flecks
+    if p.flecks > 1e-4f32 {
+        let count = min_u64(rng.poisson(p.flecks.to_f64() * area_cm2), 50000u64)
+        let rad = max_f32(p.speck_mm * ppmm * 0.6f32, 0.7f32)
+        let marks = GrayImg.zeros(w, h)
+        for _ in 0..count {
+            let cx = rng.range_f32(0.0f32, w.to_f32())
+            let cy = rng.range_f32(0.0f32, h.to_f32())
+            let r = rad * rng.range_f32(0.6f32, 2.0f32)
+            draw_ellipse_fill(mut marks, cx, cy, r, r * rng.range_f32(0.6f32, 1.3f32), rng.range_f32(0.4f32, 1.0f32))
+        }
+        if count > 0u64 {
+            let b = gaussian_filter_gray(marks, max_f32(0.4f32 * rad, 0.35f32), .Reflect)
+            for i in 0..(w * h) {
+                lum_mod.data[i] = lum_mod.data[i] + p.fleck_contrast * b.data[i]
+            }
+        }
+    }
+    // Shives (dark splinters)
+    if p.shives > 1e-4f32 {
+        let count = min_u64(rng.poisson(p.shives.to_f64() * area_cm2), 10000u64)
+        let marks = GrayImg.zeros(w, h)
+        let lpx = max_f32(p.shive_mm * ppmm, 2.0f32)
+        for _ in 0..count {
+            let x0 = rng.range_f32(0.0f32, w.to_f32())
+            let y0 = rng.range_f32(0.0f32, h.to_f32())
+            let ang = rng.range_f32(0.0f32, TAU_F32)
+            let len = lpx * rng.range_f32(0.5f32, 1.6f32)
+            draw_polyline_max(mut marks, [(x0, y0), (x0 + ang.cos() * len, y0 + ang.sin() * len)], max_f32(0.12f32 * ppmm, 1.0f32), rng.range_f32(0.5f32, 1.0f32))
+        }
+        if count > 0u64 {
+            let b = gaussian_filter_gray(marks, 0.4f32, .Reflect)
+            for i in 0..(w * h) {
+                lum_mod.data[i] = lum_mod.data[i] - p.speck_contrast * 1.2f32 * b.data[i]
+            }
+        }
+    }
+    // Hairs (12-segment random walk)
+    if p.hairs > 1e-4f32 {
+        let count = min_u64(rng.poisson(p.hairs.to_f64() * area_cm2 * 0.08), 500u64)
+        let marks = GrayImg.zeros(w, h)
+        for _ in 0..count {
+            let x = rng.range_f32(0.0f32, w.to_f32())
+            let y = rng.range_f32(0.0f32, h.to_f32())
+            let ang = rng.range_f32(0.0f32, TAU_F32)
+            let step = rng.range_f32(0.3f32, 1.2f32) * ppmm
+            let pts: Vec<(f32, f32)> = [(x, y)]
+            for _ in 0..12u64 {
+                ang = ang + rng.normal_f32() * 0.35f32
+                x = x + ang.cos() * step
+                y = y + ang.sin() * step
+                pts.push((x, y))
+            }
+            draw_polyline_aliased_max(mut marks, pts, rng.range_f32(0.4f32, 0.85f32))
+        }
+        if count > 0u64 {
+            let b = gaussian_filter_gray(marks, 0.45f32, .Reflect)
+            for i in 0..(w * h) {
+                lum_mod.data[i] = lum_mod.data[i] - 0.14f32 * b.data[i]
+            }
+        }
+    }
+}
+
+priv fn quilt_bank(
+    h: u64,
+    w: u64,
+    ppmm: f32,
+    bank: TextureBank,
+    has_octaves: bool,
+    mix: f32,
+    fine_texture: f32,
+    mut rng: Prng,
+) -> RgbImg needs { std.tasks.Tasks } {
+    if bank.patches.is_empty() { return RgbImg.zeros(w, h) }
+    let raw_pp = bank.patches[0].w
+    let target_pp = match bank.ppmm {
+        .Some(src_ppmm) => {
+            if src_ppmm > 0.0f32 && ((src_ppmm / ppmm) - 1.0f32).abs() > 0.15f32 {
+                max_u64((raw_pp.to_f32() * ppmm / src_ppmm).round().to_u64(), 16u64)
+            } else {
+                raw_pp
+            }
+        }
+        .None => raw_pp
+    }
+    let resized_patches: Vec<RgbImg> = if target_pp != raw_pp {
+        let out = Vec.with_capacity<RgbImg>(bank.patches.len())
+        for patch in bank.patches {
+            out.push(resize_rgb_lanczos(patch, target_pp, target_pp))
+        }
+        out
+    } else {
+        bank.patches.clone()
+    }
+    let pp = target_pp
+    let ov = max_u64(pp / 4u64, 2u64)
+    let step = max_u64(pp - ov, 4u64)
+    let ramp = Vec.with_capacity<f32>(pp)
+    for i in 0..pp {
+        let d = min_u64(i, pp - 1u64 - i).to_f32()
+        ramp.push(clamp_f32((d + 0.5f32) / ov.to_f32(), 0.0f32, 1.0f32))
+    }
+    let acc = RgbImg.zeros(w, h)
+    let wsum = GrayImg.zeros(w, h)
+    let wsq = GrayImg.zeros(w, h)
+
+    let y0: i64 = -(ov.to_i64() / 2i64)
+    while y0 < h.to_i64() {
+        let x0: i64 = -(ov.to_i64() / 2i64)
+        while x0 < w.to_i64() {
+            let p_idx = rng.below(resized_patches.len())
+            let orient = rng.below(8u64)
+            let jx = rng.range_i64(-(ov.to_i64() / 2i64), ov.to_i64() / 2i64 + 1i64)
+            let jy = rng.range_i64(-(ov.to_i64() / 2i64), ov.to_i64() / 2i64 + 1i64)
+            let ox = x0 + jx
+            let oy = y0 + jy
+            let patch = resized_patches[p_idx]
+            for py in 0..pp {
+                let dy = oy + py.to_i64()
+                if dy < 0i64 || dy >= h.to_i64() { continue }
+                let wy = ramp[py]
+                let row = dy.to_u64() * w
+                for px in 0..pp {
+                    let dx = ox + px.to_i64()
+                    if dx < 0i64 || dx >= w.to_i64() { continue }
+                    let wt = wy * ramp[px]
+                    let (sx, sy) = dihedral_coord(px, py, pp, orient)
+                    let rgb = patch.get(sx, sy)
+                    let idx = row + dx.to_u64()
+                    let j = idx * 3u64
+                    acc.data[j] = acc.data[j] + rgb[0] * wt
+                    acc.data[j + 1u64] = acc.data[j + 1u64] + rgb[1] * wt
+                    acc.data[j + 2u64] = acc.data[j + 2u64] + rgb[2] * wt
+                    wsum.data[idx] = wsum.data[idx] + wt
+                    wsq.data[idx] = wsq.data[idx] + wt * wt
+                }
+            }
+            x0 = x0 + step.to_i64()
+        }
+        y0 = y0 + step.to_i64()
+    }
+    let n = w * h
+    for i in 0..n {
+        let ws = max_f32(wsum.data[i], 1e-6f32)
+        let rms = max_f32(wsq.data[i].sqrt(), 1e-6f32)
+        let var_corr = clamp_f32(ws / rms, 1.0f32, 2.0f32)
+        let scale = var_corr / ws
+        let j = i * 3u64
+        acc.data[j] = acc.data[j] * scale
+        acc.data[j + 1u64] = acc.data[j + 1u64] * scale
+        acc.data[j + 2u64] = acc.data[j + 2u64] * scale
+    }
+    let out = if has_octaves {
+        let low = gaussian_filter_rgb(acc, 1.5f32, .Reflect)
+        for i in 0..(n * 3u64) {
+            acc.data[i] = (acc.data[i] - low.data[i]) * mix * fine_texture
+        }
+        acc
+    } else {
+        for i in 0..(n * 3u64) {
+            acc.data[i] = acc.data[i] * mix * fine_texture
+        }
+        acc
+    }
+    out
+}
+
+@inline
+priv fn dihedral_coord(x: u64, y: u64, n: u64, orient: u64) -> (u64, u64) {
+    let fx = if (orient & 1u64) != 0u64 { n - 1u64 - x } else { x }
+    let fy = if (orient & 2u64) != 0u64 { n - 1u64 - y } else { y }
+    if (orient & 4u64) != 0u64 { (fy, fx) } else { (fx, fy) }
+}
+
+// ============================================================================
+// Paper Calibration Analysis Helpers (measure_bands & measure_inclusions)
+// ============================================================================
+
+pub struct PaperBandsMeas {
+    pub sigma_mm: [f32; 7]
+    pub std: Vec<Option<f64>>
+}
+
+pub fn measure_bands(y_lum: GrayImg, bare: [u8], ppmm: f32) -> PaperBandsMeas needs { std.tasks.Tasks } {
+    let w = y_lum.w
+    let h = y_lum.h
+    let n = w * h
+    // Fill ink holes via normalized Gaussian(3.0)
+    let num = GrayImg.zeros(w, h)
+    let den = GrayImg.zeros(w, h)
+    for i in 0..n {
+        if bare[i] != 0u8 {
+            num.data[i] = y_lum.data[i]
+            den.data[i] = 1.0f32
+        }
+    }
+    let gn = gaussian_filter_gray(num, 3.0f32, .Reflect)
+    let gd = gaussian_filter_gray(den, 3.0f32, .Reflect)
+    let filled = GrayImg.zeros(w, h)
+    for i in 0..n {
+        if bare[i] != 0u8 {
+            filled.data[i] = y_lum.data[i]
+        } else if gd.data[i] > 1e-4f32 {
+            filled.data[i] = gn.data[i] / gd.data[i]
+        }
+    }
+    let l1 = l1_distance_inside(bare, w, h)
+    let stds: Vec<Option<f64>> = []
+    for k in 0..7u64 {
+        let s = PAPER_BAND_MM[k] * ppmm
+        if s < 0.4f32 || s * 4.0f32 > min_u64(w, h).to_f32() * 0.45f32 {
+            stds.push(.None)
+            continue
+        }
+        let g1 = gaussian_filter_gray(filled, s, .Reflect)
+        let g2 = gaussian_filter_gray(filled, s * 2.0f32, .Reflect)
+        let margin = (2.5f32 * s).ceil().to_u32()
+        let sum = 0.0
+        let sum2 = 0.0
+        let cnt: u64 = 0u64
+        for i in 0..n {
+            if l1[i] > margin {
+                let d = (g1.data[i] - g2.data[i]).to_f64()
+                sum = sum + d
+                sum2 = sum2 + d * d
+                cnt = cnt + 1u64
+            }
+        }
+        if cnt < 400u64 {
+            stds.push(.None)
+        } else {
+            let m = sum / cnt.to_f64()
+            let var = max_f64(sum2 / cnt.to_f64() - m * m, 0.0)
+            stds.push(.Some(var.sqrt()))
+        }
+    }
+    PaperBandsMeas { sigma_mm: PAPER_BAND_MM, std: stds }
+}
+
+pub struct PaperInclusionsMeas {
+    pub area_cm2: f64
+    pub dark_per_cm2: f64
+    pub light_per_cm2: f64
+}
+
+pub fn measure_inclusions(y_lum: GrayImg, bare: [u8], ppmm: f32) -> PaperInclusionsMeas {
+    let w = y_lum.w
+    let h = y_lum.h
+    let n = w * h
+    let er = binary_erosion_iter(bare, w, h, max_u64((0.5f32 * ppmm).round().to_u64(), 2u64))
+    let bare_px: u64 = 0u64
+    for v in er { if v != 0u8 { bare_px = bare_px + 1u64 } }
+    let area_cm2 = bare_px.to_f64() / (ppmm.to_f64() * ppmm.to_f64() * 100.0)
+    if area_cm2 < 2.0 {
+        return PaperInclusionsMeas { area_cm2, dark_per_cm2: 0.0, light_per_cm2: 0.0 }
+    }
+    let bg_sz = max_u64((0.8f32 * ppmm).round().to_u64() | 1u64, 3u64)
+    let bg = uniform_filter_gray(y_lum, bg_sz)
+    let diffs = Vec.with_capacity<f32>(bare_px)
+    let diff_img = GrayImg.zeros(w, h)
+    for i in 0..n {
+        if er[i] != 0u8 {
+            let d = y_lum.data[i] - bg.data[i]
+            diff_img.data[i] = d
+            diffs.push(d.abs())
+        }
+    }
+    let mad = quantile_f32_vec(diffs, 0.5).to_f64() * 1.4826
+    let thr_dark = -(max_f64(0.07, 5.0 * mad)).to_f32()
+    let thr_light = (max_f64(0.05, 5.0 * mad)).to_f32()
+    let dark_m = Vec.filled<u8>(n, 0u8)
+    let light_m = Vec.filled<u8>(n, 0u8)
+    for i in 0..n {
+        if er[i] != 0u8 {
+            if diff_img.data[i] < thr_dark { dark_m[i] = 1u8 }
+            else if diff_img.data[i] > thr_light { light_m[i] = 1u8 }
+        }
+    }
+    let min_px = max_u64((0.04f32 * ppmm * ppmm).floor().to_u64(), 1u64)
+    let max_px = max_u64((0.8f32 * ppmm * ppmm).ceil().to_u64(), 4u64)
+    let (dl, dc) = connected_components(dark_m, w, h, true)
+    let dboxes = component_bboxes(dl, dc, w, h)
+    let dark_cnt: u64 = 0u64
+    for b in dboxes {
+        if b.area >= min_px && b.area <= max_px { dark_cnt = dark_cnt + 1u64 }
+    }
+    let (ll, lc) = connected_components(light_m, w, h, true)
+    let lboxes = component_bboxes(ll, lc, w, h)
+    let light_cnt: u64 = 0u64
+    for b in lboxes {
+        if b.area >= min_px && b.area <= max_px { light_cnt = light_cnt + 1u64 }
+    }
+    PaperInclusionsMeas {
+        area_cm2,
+        dark_per_cm2: dark_cnt.to_f64() / area_cm2,
+        light_per_cm2: light_cnt.to_f64() / area_cm2,
+    }
+}

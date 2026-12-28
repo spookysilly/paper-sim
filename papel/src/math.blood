@@ -1,0 +1,443 @@
+namespace papel
+
+pub const PI_F32: f32 = 3.14159265358979323846f32
+pub const TAU_F32: f32 = 6.28318530717958647692f32
+pub const PI_F64: f64 = 3.14159265358979323846
+pub const TAU_F64: f64 = 6.28318530717958647692
+pub const SQRT2_F64: f64 = 1.41421356237309504880
+
+@inline
+pub fn clamp_f32(x: f32, lo: f32, hi: f32) -> f32 {
+    if x < lo { lo } else if x > hi { hi } else { x }
+}
+
+@inline
+pub fn clamp_f64(x: f64, lo: f64, hi: f64) -> f64 {
+    if x < lo { lo } else if x > hi { hi } else { x }
+}
+
+@inline
+pub fn clamp_i64(x: i64, lo: i64, hi: i64) -> i64 {
+    if x < lo { lo } else if x > hi { hi } else { x }
+}
+
+@inline
+pub fn clamp_u64(x: u64, lo: u64, hi: u64) -> u64 {
+    if x < lo { lo } else if x > hi { hi } else { x }
+}
+
+@inline
+pub fn min_f32(a: f32, b: f32) -> f32 {
+    if a < b { a } else { b }
+}
+
+@inline
+pub fn max_f32(a: f32, b: f32) -> f32 {
+    if a > b { a } else { b }
+}
+
+@inline
+pub fn min_f64(a: f64, b: f64) -> f64 {
+    if a < b { a } else { b }
+}
+
+@inline
+pub fn max_f64(a: f64, b: f64) -> f64 {
+    if a > b { a } else { b }
+}
+
+@inline
+pub fn min_u64(a: u64, b: u64) -> u64 {
+    if a < b { a } else { b }
+}
+
+@inline
+pub fn max_u64(a: u64, b: u64) -> u64 {
+    if a > b { a } else { b }
+}
+
+@inline
+pub fn min_i64(a: i64, b: i64) -> i64 {
+    if a < b { a } else { b }
+}
+
+@inline
+pub fn max_i64(a: i64, b: i64) -> i64 {
+    if a > b { a } else { b }
+}
+
+@inline
+pub fn lerp_f32(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
+}
+
+@inline
+pub fn smoothstep_f32(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let denom = edge1 - edge0
+    if denom.abs() < 1e-12f32 {
+        return if x >= edge1 { 1.0f32 } else { 0.0f32 }
+    }
+    let t = clamp_f32((x - edge0) / denom, 0.0f32, 1.0f32)
+    t * t * (3.0f32 - 2.0f32 * t)
+}
+
+@inline
+pub fn atanh_f32(x: f32) -> f32 {
+    let c = clamp_f32(x, -0.999999f32, 0.999999f32).to_f64()
+    (0.5 * ((1.0 + c) / (1.0 - c)).ln()).to_f32()
+}
+
+/// Exact IEC 61966-2-1 sRGB -> linear transfer function.
+@inline
+pub fn srgb_to_linear_val(v: f32) -> f32 {
+    let x = clamp_f32(v, 0.0f32, 1.0f32)
+    if x <= 0.04045f32 {
+        x / 12.92f32
+    } else {
+        ((x + 0.055f32) / 1.055f32).pow(2.4f32)
+    }
+}
+
+/// Exact IEC 61966-2-1 linear -> sRGB transfer function.
+@inline
+pub fn linear_to_srgb_val(v: f32) -> f32 {
+    let x = clamp_f32(v, 0.0f32, 1.0f32)
+    if x <= 0.0031308f32 {
+        x * 12.92f32
+    } else {
+        1.055f32 * x.pow(1.0f32 / 2.4f32) - 0.055f32
+    }
+}
+
+pub fn srgb_to_linear_rgb(rgb: [f32; 3]) -> [f32; 3] {
+    [srgb_to_linear_val(rgb[0]), srgb_to_linear_val(rgb[1]), srgb_to_linear_val(rgb[2])]
+}
+
+pub fn linear_to_srgb_rgb(rgb: [f32; 3]) -> [f32; 3] {
+    [linear_to_srgb_val(rgb[0]), linear_to_srgb_val(rgb[1]), linear_to_srgb_val(rgb[2])]
+}
+
+@inline
+pub fn luminance_rgb(r: f32, g: f32, b: f32) -> f32 {
+    0.2126f32 * r + 0.7152f32 * g + 0.0722f32 * b
+}
+
+/// D65 sRGB (0..1) -> CIE L*a*b*.
+pub fn rgb_to_lab(rgb: [f32; 3]) -> [f64; 3] {
+    let r = srgb_to_linear_val(rgb[0]).to_f64()
+    let g = srgb_to_linear_val(rgb[1]).to_f64()
+    let b = srgb_to_linear_val(rgb[2]).to_f64()
+
+    let x = (0.4124564 * r + 0.3575761 * g + 0.1804375 * b) / 0.95047
+    let y = (0.2126729 * r + 0.7151522 * g + 0.0721750 * b) / 1.00000
+    let z = (0.0193339 * r + 0.1191920 * g + 0.9503041 * b) / 1.08883
+
+    let fx = lab_f(x)
+    let fy = lab_f(y)
+    let fz = lab_f(z)
+
+    [116.0 * fy - 16.0, 500.0 * (fx - fy), 200.0 * (fy - fz)]
+}
+
+priv fn lab_f(t: f64) -> f64 {
+    if t > 0.008856451679035631 {
+        t.cbrt()
+    } else {
+        7.787037037037037 * t + 16.0 / 116.0
+    }
+}
+
+/// Sharma et al. (2005) CIEDE2000 color difference (kL = kC = kH = 1).
+pub fn delta_e2000(lab1: [f64; 3], lab2: [f64; 3]) -> f64 {
+    let l1 = lab1[0]
+    let a1 = lab1[1]
+    let b1 = lab1[2]
+    let l2 = lab2[0]
+    let a2 = lab2[1]
+    let b2 = lab2[2]
+
+    let c1 = (a1 * a1 + b1 * b1).sqrt()
+    let c2 = (a2 * a2 + b2 * b2).sqrt()
+    let c_bar = 0.5 * (c1 + c2)
+    let c_bar7 = c_bar.pow(7.0)
+    let g = 0.5 * (1.0 - (c_bar7 / (c_bar7 + 6103515625.0)).sqrt())
+
+    let a1p = (1.0 + g) * a1
+    let a2p = (1.0 + g) * a2
+    let c1p = (a1p * a1p + b1 * b1).sqrt()
+    let c2p = (a2p * a2p + b2 * b2).sqrt()
+
+    let h1p = hue_deg(b1, a1p)
+    let h2p = hue_deg(b2, a2p)
+
+    let dlp = l2 - l1
+    let dcp = c2p - c1p
+    let dhp_deg = if c1p * c2p == 0.0 {
+        0.0
+    } else {
+        let diff = h2p - h1p
+        if diff.abs() <= 180.0 {
+            diff
+        } else if diff > 180.0 {
+            diff - 360.0
+        } else {
+            diff + 360.0
+        }
+    }
+    let dhp = 2.0 * (c1p * c2p).sqrt() * (0.5 * dhp_deg * PI_F64 / 180.0).sin()
+
+    let l_barp = 0.5 * (l1 + l2)
+    let c_barp = 0.5 * (c1p + c2p)
+    let h_barp = if c1p * c2p == 0.0 {
+        h1p + h2p
+    } else if (h1p - h2p).abs() <= 180.0 {
+        0.5 * (h1p + h2p)
+    } else if h1p + h2p < 360.0 {
+        0.5 * (h1p + h2p + 360.0)
+    } else {
+        0.5 * (h1p + h2p - 360.0)
+    }
+
+    let deg2rad = PI_F64 / 180.0
+    let t = 1.0
+        - 0.17 * ((h_barp - 30.0) * deg2rad).cos()
+        + 0.24 * ((2.0 * h_barp) * deg2rad).cos()
+        + 0.32 * ((3.0 * h_barp + 6.0) * deg2rad).cos()
+        - 0.20 * ((4.0 * h_barp - 63.0) * deg2rad).cos()
+
+    let d_theta = 30.0 * (-(((h_barp - 275.0) / 25.0).pow(2.0))).exp()
+    let c_barp7 = c_barp.pow(7.0)
+    let r_c = 2.0 * (c_barp7 / (c_barp7 + 6103515625.0)).sqrt()
+    let l50 = l_barp - 50.0
+    let s_l = 1.0 + (0.015 * l50 * l50) / (20.0 + l50 * l50).sqrt()
+    let s_c = 1.0 + 0.045 * c_barp
+    let s_h = 1.0 + 0.015 * c_barp * t
+    let r_t = -(2.0 * d_theta * deg2rad).sin() * r_c
+
+    let term_l = dlp / s_l
+    let term_c = dcp / s_c
+    let term_h = dhp / s_h
+    (term_l * term_l + term_c * term_c + term_h * term_h + r_t * term_c * term_h).sqrt()
+}
+
+priv fn hue_deg(b: f64, ap: f64) -> f64 {
+    if b == 0.0 && ap == 0.0 {
+        return 0.0
+    }
+    let h = b.atan2(ap) * (180.0 / PI_F64)
+    if h < 0.0 { h + 360.0 } else { h }
+}
+
+/// Standard normal CDF Phi(x) = 0.5 * erfc(-x / sqrt(2)).
+@inline
+pub fn ndtr(x: f64) -> f64 {
+    0.5 * (-x / SQRT2_F64).erfc()
+}
+
+/// Inverse standard normal CDF via Peter Acklam's rational approximation (< 1.15e-9 error).
+pub fn ndtri(p_in: f64) -> f64 {
+    let p = clamp_f64(p_in, 1e-15, 1.0 - 1e-15)
+    let a1 = -3.969683028665376e+01
+    let a2 =  2.209460984245205e+02
+    let a3 = -2.759285104469687e+02
+    let a4 =  1.383577518672690e+02
+    let a5 = -3.066479806614716e+01
+    let a6 =  2.506628277459239e+00
+
+    let b1 = -5.447609879822406e+01
+    let b2 =  1.615858368580409e+02
+    let b3 = -1.556989798598866e+02
+    let b4 =  6.680131188771972e+01
+    let b5 = -1.328068155288572e+01
+
+    let c1 = -7.784894002430293e-03
+    let c2 = -3.223964580411365e-01
+    let c3 = -2.400758277161838e+00
+    let c4 = -2.549732539343734e+00
+    let c5 =  4.374664141464968e+00
+    let c6 =  2.938163982698783e+00
+
+    let d1 =  7.784695709041462e-03
+    let d2 =  3.224671290700398e-01
+    let d3 =  2.445134137142996e+00
+    let d4 =  3.754408661907416e+00
+
+    let p_low = 0.02425
+    let p_high = 1.0 - p_low
+
+    if p < p_low {
+        let q = (-2.0 * p.ln()).sqrt()
+        (((((c1 * q + c2) * q + c3) * q + c4) * q + c5) * q + c6)
+            / ((((d1 * q + d2) * q + d3) * q + d4) * q + 1.0)
+    } else if p <= p_high {
+        let q = p - 0.5
+        let r = q * q
+        (((((a1 * r + a2) * r + a3) * r + a4) * r + a5) * r + a6) * q
+            / (((((b1 * r + b2) * r + b3) * r + b4) * r + b5) * r + 1.0)
+    } else {
+        let q = (-2.0 * (1.0 - p).ln()).sqrt()
+        -((((((c1 * q + c2) * q + c3) * q + c4) * q + c5) * q + c6)
+            / ((((d1 * q + d2) * q + d3) * q + d4) * q + 1.0))
+    }
+}
+
+/// Solve 3x3 linear system A * x = b via Cramer's rule; returns None if singular.
+pub fn solve_3x3(a: [[f64; 3]; 3], b: [f64; 3]) -> Option<[f64; 3]> {
+    let det = a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1])
+        - a[0][1] * (a[1][0] * a[2][2] - a[1][2] * a[2][0])
+        + a[0][2] * (a[1][0] * a[2][1] - a[1][1] * a[2][0])
+    if det.abs() < 1e-18 {
+        return .None
+    }
+    let inv = 1.0 / det
+    let dx = b[0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1])
+        - a[0][1] * (b[1] * a[2][2] - a[1][2] * b[2])
+        + a[0][2] * (b[1] * a[2][1] - a[1][1] * b[2])
+    let dy = a[0][0] * (b[1] * a[2][2] - a[1][2] * b[2])
+        - b[0] * (a[1][0] * a[2][2] - a[1][2] * a[2][0])
+        + a[0][2] * (a[1][0] * b[2] - b[1] * a[2][0])
+    let dz = a[0][0] * (a[1][1] * b[2] - b[1] * a[2][1])
+        - a[0][1] * (a[1][0] * b[2] - b[1] * a[2][0])
+        + b[0] * (a[1][0] * a[2][1] - a[1][1] * a[2][0])
+    .Some([dx * inv, dy * inv, dz * inv])
+}
+
+/// Fast 4096-entry sqrt-indexed linear -> sRGB LUT (< 4e-8 error).
+pub struct LinearToSrgbLut {
+    pub table: Vec<f32>
+}
+
+pub fn LinearToSrgbLut.new() -> LinearToSrgbLut {
+    let n: u64 = 4096u64
+    let table = Vec.with_capacity<f32>(n + 1u64)
+    for i in 0..=n {
+        let u = i.to_f32() / n.to_f32()
+        table.push(linear_to_srgb_val(u * u))
+    }
+    LinearToSrgbLut { table }
+}
+
+@inline
+pub fn LinearToSrgbLut.lookup(lut: LinearToSrgbLut, v: f32) -> f32 {
+    if v <= 0.0f32 { return 0.0f32 }
+    if v >= 1.0f32 { return 1.0f32 }
+    let f = v.sqrt() * 4096.0f32
+    let idx = f.floor().to_u64()
+    if idx >= 4096u64 { return 1.0f32 }
+    let frac = f - idx.to_f32()
+    let a = lut.table[idx]
+    let b = lut.table[idx + 1u64]
+    a + (b - a) * frac
+}
+
+/// Fast 2048-entry cosine LUT over [0, 1] period (cos(2*pi*u)).
+pub struct CosLut {
+    pub table: Vec<f32>
+}
+
+pub fn CosLut.new() -> CosLut {
+    let n: u64 = 2048u64
+    let table = Vec.with_capacity<f32>(n + 1u64)
+    for i in 0..=n {
+        let ang = (i.to_f64() / n.to_f64()) * TAU_F64
+        table.push(ang.cos().to_f32())
+    }
+    CosLut { table }
+}
+
+@inline
+pub fn CosLut.cos_turns(lut: CosLut, u: f32) -> f32 {
+    let frac = u - u.floor()
+    let f = frac * 2048.0f32
+    let idx = f.to_u64() & 2047u64
+    let t = f - idx.to_f32()
+    let a = lut.table[idx]
+    let b = lut.table[idx + 1u64]
+    a + (b - a) * t
+}
+
+/// Linear-interpolated quantile q in [0, 1] on a mutable f32 slice (sorts finite values).
+pub fn quantile_f32_vec(values: [f32], q: f64) -> f32 {
+    let clean = Vec.with_capacity<f32>(values.len())
+    for v in values {
+        if v.is_finite() { clean.push(v) }
+    }
+    if clean.is_empty() { return 0.0f32 }
+    clean.sort_by { (a: f32, b: f32) -> std.Ordering =>
+        if a < b { std.Ordering.Less }
+        else if a > b { std.Ordering.Greater }
+        else { std.Ordering.Equal }
+    }
+    let n = clean.len()
+    if n == 1u64 { return clean[0] }
+    let pos = clamp_f64(q, 0.0, 1.0) * (n - 1u64).to_f64()
+    let lo = pos.floor().to_u64()
+    let hi = min_u64(lo + 1u64, n - 1u64)
+    let frac = (pos - lo.to_f64()).to_f32()
+    clean[lo] + (clean[hi] - clean[lo]) * frac
+}
+
+/// Percentile p in [0, 100] of finite f32 values.
+pub fn percentile_f32(values: [f32], p: f64) -> f32 {
+    quantile_f32_vec(values, p / 100.0)
+}
+
+/// Pair of percentiles (p0, p1) in [0, 100] with a single sort.
+pub fn percentiles_pair_f32(values: [f32], p0: f64, p1: f64) -> (f32, f32) {
+    let clean = Vec.with_capacity<f32>(values.len())
+    for v in values {
+        if v.is_finite() { clean.push(v) }
+    }
+    if clean.is_empty() { return (0.0f32, 0.0f32) }
+    clean.sort_by { (a: f32, b: f32) -> std.Ordering =>
+        if a < b { std.Ordering.Less }
+        else if a > b { std.Ordering.Greater }
+        else { std.Ordering.Equal }
+    }
+    (sorted_quantile_f32(clean, p0 / 100.0), sorted_quantile_f32(clean, p1 / 100.0))
+}
+
+pub fn sorted_quantile_f32(sorted: [f32], q: f64) -> f32 {
+    let n = sorted.len()
+    if n == 0u64 { return 0.0f32 }
+    if n == 1u64 { return sorted[0] }
+    let pos = clamp_f64(q, 0.0, 1.0) * (n - 1u64).to_f64()
+    let lo = pos.floor().to_u64()
+    let hi = min_u64(lo + 1u64, n - 1u64)
+    let frac = (pos - lo.to_f64()).to_f32()
+    sorted[lo] + (sorted[hi] - sorted[lo]) * frac
+}
+
+pub fn quantile_f64(values: [f64], q: f64) -> f64 {
+    let clean = Vec.with_capacity<f64>(values.len())
+    for v in values {
+        if v.is_finite() { clean.push(v) }
+    }
+    if clean.is_empty() { return 0.0 }
+    clean.sort_by { (a: f64, b: f64) -> std.Ordering =>
+        if a < b { std.Ordering.Less }
+        else if a > b { std.Ordering.Greater }
+        else { std.Ordering.Equal }
+    }
+    let n = clean.len()
+    if n == 1u64 { return clean[0] }
+    let pos = clamp_f64(q, 0.0, 1.0) * (n - 1u64).to_f64()
+    let lo = pos.floor().to_u64()
+    let hi = min_u64(lo + 1u64, n - 1u64)
+    let frac = pos - lo.to_f64()
+    clean[lo] + (clean[hi] - clean[lo]) * frac
+}
+
+test "math basics" {
+    let lin = srgb_to_linear_val(0.5f32)
+    let back = linear_to_srgb_val(lin)
+    assert (back - 0.5f32).abs() < 1e-5f32
+    let lut = LinearToSrgbLut.new()
+    assert (lut.lookup(lin) - 0.5f32).abs() < 1e-4f32
+    assert (ndtr(0.0) - 0.5).abs() < 1e-6
+    assert (ndtri(0.5)).abs() < 1e-6
+    assert (ndtri(ndtr(1.23)) - 1.23).abs() < 1e-5
+    let lab_w = rgb_to_lab([1.0f32, 1.0f32, 1.0f32])
+    assert (lab_w[0] - 100.0).abs() < 0.1
+    assert delta_e2000(lab_w, lab_w) < 1e-9
+}

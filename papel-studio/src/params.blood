@@ -1,0 +1,1105 @@
+namespace papel_studio
+
+// ============================================================================
+// Print Process Metadata, Slider Specs, Preset Ordering & Stackable Passes
+// ============================================================================
+
+@derive(Copy, Eq)
+pub enum ProcessKind {
+    CmykOffset,
+    Riso,
+    Xerox,
+    Letterpress,
+    Thermal,
+}
+
+pub fn ProcessKind.from_params(params: papel.PressParams) -> ProcessKind {
+    match params.active_process_name() {
+        .Some(name) => {
+            if name == "riso" { .Riso }
+            else if name == "xerox" { .Xerox }
+            else if name == "letterpress" { .Letterpress }
+            else if name == "thermal" { .Thermal }
+            else { .CmykOffset }
+        }
+        .None => .CmykOffset
+    }
+}
+
+pub fn ProcessKind.label(kind: ProcessKind) -> str {
+    match kind {
+        .CmykOffset => "CMYK / Offset"
+        .Riso => "Risograph"
+        .Xerox => "Xerox"
+        .Letterpress => "Letterpress"
+        .Thermal => "Thermal"
+    }
+}
+
+pub fn ProcessKind.heading(kind: ProcessKind) -> str {
+    match kind {
+        .CmykOffset => "CMYK / OFFSET"
+        .Riso => "RISOGRAPH"
+        .Xerox => "XEROX"
+        .Letterpress => "LETTERPRESS"
+        .Thermal => "THERMAL"
+    }
+}
+
+@derive(Copy, Eq)
+pub enum SliderId {
+    // Core (Paper & Scan)
+    Seed,
+    PaperYellowing,
+    PaperGrain,
+    PaperFibres,
+    ScanBlur,
+    ScanNoise,
+    // CMYK / Offset
+    CmykLpi,
+    CmykDotGain,
+    CmykPlateDrift,
+    CmykInkSpread,
+    // Risograph
+    RisoInkGrain,
+    RisoDrumDrift,
+    RisoRollerMarks,
+    RisoSmudge,
+    RisoOverprint,
+    // Xerox
+    XeroxGenerations,
+    XeroxContrast,
+    XeroxSpeckle,
+    XeroxStreaks,
+    XeroxBorderShadow,
+    // Letterpress
+    LetterpressDeboss,
+    LetterpressLightAngle,
+    LetterpressSquashHalo,
+    LetterpressWoodgrain,
+    // Thermal
+    ThermalDotPx,
+    ThermalHeatBanding,
+    ThermalNozzleStreaks,
+    ThermalFade,
+    // Composable Stack Passes
+    StackXeroxGenerations,
+    StackDebossDepth,
+    StackThermalBanding,
+    StackRollerMarks,
+}
+
+@derive(Copy, Eq)
+pub enum StackPassId {
+    XeroxRecopy,
+    DebossRelief,
+    ThermalBanding,
+    RollerTracks,
+}
+
+pub fn all_stack_passes() -> Vec<StackPassId> {
+    [.XeroxRecopy, .DebossRelief, .ThermalBanding, .RollerTracks]
+}
+
+pub fn StackPassId.chip_label(id: StackPassId) -> str {
+    match id {
+        .XeroxRecopy => "+ Xerox Recopy"
+        .DebossRelief => "+ Deboss Relief"
+        .ThermalBanding => "+ Thermal Band"
+        .RollerTracks => "+ Roller Tracks"
+    }
+}
+
+pub fn StackPassId.key(id: StackPassId) -> str {
+    match id {
+        .XeroxRecopy => "xerox"
+        .DebossRelief => "deboss"
+        .ThermalBanding => "thermal"
+        .RollerTracks => "roller"
+    }
+}
+
+pub fn StackPassId.physical_order(id: StackPassId) -> u8 {
+    match id {
+        .RollerTracks => 0u8
+        .ThermalBanding => 1u8
+        .DebossRelief => 2u8
+        .XeroxRecopy => 3u8
+    }
+}
+
+pub fn StackPassId.slider_spec(id: StackPassId) -> SliderSpec {
+    match id {
+        .XeroxRecopy => SliderSpec {
+            id: .StackXeroxGenerations,
+            key: "stack.xerox_generations",
+            label: "Xerox Generations",
+            min: 1.0f32,
+            max: 5.0f32,
+            step: 1.0f32,
+            unit: "gen",
+            decimals: 0u64,
+        }
+        .DebossRelief => SliderSpec {
+            id: .StackDebossDepth,
+            key: "stack.deboss_depth",
+            label: "Deboss Relief",
+            min: 0.10f32,
+            max: 1.20f32,
+            step: 0.05f32,
+            unit: "",
+            decimals: 2u64,
+        }
+        .ThermalBanding => SliderSpec {
+            id: .StackThermalBanding,
+            key: "stack.thermal_banding",
+            label: "Thermal Banding",
+            min: 0.10f32,
+            max: 1.20f32,
+            step: 0.05f32,
+            unit: "",
+            decimals: 2u64,
+        }
+        .RollerTracks => SliderSpec {
+            id: .StackRollerMarks,
+            key: "stack.roller_marks",
+            label: "Roller Tracks",
+            min: 0.10f32,
+            max: 1.00f32,
+            step: 0.05f32,
+            unit: "",
+            decimals: 2u64,
+        }
+    }
+}
+
+@derive(Copy)
+pub struct StackPasses {
+    pub xerox_recopy: bool = false
+    pub xerox_generations: f32 = 2.0f32
+    pub deboss_relief: bool = false
+    pub deboss_depth: f32 = 0.75f32
+    pub thermal_banding: bool = false
+    pub thermal_banding_amt: f32 = 0.60f32
+    pub roller_tracks: bool = false
+    pub roller_marks_amt: f32 = 0.45f32
+}
+
+pub fn StackPasses.default() -> StackPasses {
+    StackPasses {}
+}
+
+pub fn StackPasses.eq_passes(a: StackPasses, b: StackPasses) -> bool {
+    a.xerox_recopy == b.xerox_recopy
+        && a.deboss_relief == b.deboss_relief
+        && a.thermal_banding == b.thermal_banding
+        && a.roller_tracks == b.roller_tracks
+        && (a.xerox_generations - b.xerox_generations).abs() < 1e-4f32
+        && (a.deboss_depth - b.deboss_depth).abs() < 1e-4f32
+        && (a.thermal_banding_amt - b.thermal_banding_amt).abs() < 1e-4f32
+        && (a.roller_marks_amt - b.roller_marks_amt).abs() < 1e-4f32
+}
+
+pub fn StackPasses.any_enabled(sp: StackPasses) -> bool {
+    sp.xerox_recopy || sp.deboss_relief || sp.thermal_banding || sp.roller_tracks
+}
+
+pub fn StackPasses.enabled_count(sp: StackPasses) -> u64 {
+    let n: u64 = 0u64
+    if sp.xerox_recopy { n += 1u64 }
+    if sp.deboss_relief { n += 1u64 }
+    if sp.thermal_banding { n += 1u64 }
+    if sp.roller_tracks { n += 1u64 }
+    n
+}
+
+pub fn StackPasses.is_enabled(sp: StackPasses, id: StackPassId) -> bool {
+    match id {
+        .XeroxRecopy => sp.xerox_recopy
+        .DebossRelief => sp.deboss_relief
+        .ThermalBanding => sp.thermal_banding
+        .RollerTracks => sp.roller_tracks
+    }
+}
+
+pub fn StackPasses.toggle(mut sp: StackPasses, id: StackPassId) -> bool {
+    match id {
+        .XeroxRecopy => { sp.xerox_recopy = !sp.xerox_recopy; sp.xerox_recopy }
+        .DebossRelief => { sp.deboss_relief = !sp.deboss_relief; sp.deboss_relief }
+        .ThermalBanding => { sp.thermal_banding = !sp.thermal_banding; sp.thermal_banding }
+        .RollerTracks => { sp.roller_tracks = !sp.roller_tracks; sp.roller_tracks }
+    }
+}
+
+pub fn StackPasses.reset(mut sp: StackPasses) {
+    sp = StackPasses.default()
+}
+
+/// Emit active stack passes in physical order: Roller -> Thermal -> Deboss -> Xerox.
+pub fn StackPasses.to_pipeline_steps(sp: StackPasses) -> Vec<papel.PipelineStep> {
+    let steps: Vec<papel.PipelineStep> = []
+    if sp.roller_tracks {
+        let strength = clamp_f32(sp.roller_marks_amt, 0.10f32, 1.00f32)
+        steps.push(.SheetFx(papel.SheetFxStep {
+            roller_marks: .Some(papel.RollerMarksFx {
+                strength,
+                smudge: strength * 0.55f32,
+            }),
+        }))
+    }
+    if sp.thermal_banding {
+        let hb = clamp_f32(sp.thermal_banding_amt, 0.10f32, 1.20f32)
+        steps.push(.SheetFx(papel.SheetFxStep {
+            thermal_head: .Some(papel.ThermalHeadFx {
+                heat_banding: hb,
+                nozzle_streaks: hb * 0.75f32,
+                fade: hb * 0.22f32,
+                dot_px: 2.2f32,
+            }),
+        }))
+    }
+    if sp.deboss_relief {
+        let depth = clamp_f32(sp.deboss_depth, 0.10f32, 1.20f32)
+        steps.push(.SheetFx(papel.SheetFxStep {
+            deboss_sheet: .Some(papel.DebossSheetFx {
+                depth,
+                light_angle_deg: 135.0f32,
+                width_um: 165.0f32,
+            }),
+        }))
+    }
+    if sp.xerox_recopy {
+        let gens = clamp_f32(sp.xerox_generations.round(), 1.0f32, 5.0f32).to_u64()
+        steps.push(.SheetFx(papel.SheetFxStep {
+            xerox_copy: .Some(papel.XeroxCopyFx {
+                generations: gens,
+                contrast: 1.55f32,
+                midtone_breakup: 0.38f32,
+                speckle: 0.35f32,
+                streaks: 0.28f32,
+                border_shadow: 0.48f32,
+                skew_per_gen_deg: 0.25f32,
+                color_ghost: 0.18f32,
+            }),
+        }))
+    }
+    steps
+}
+
+priv fn match_studio_stack_step(step: papel.PipelineStep) -> Option<(StackPassId, f32)> {
+    match step {
+        .SheetFx(fx) => {
+            let count = 0u64
+            if fx.roller_marks is .Some(_) { count += 1u64 }
+            if fx.thermal_head is .Some(_) { count += 1u64 }
+            if fx.deboss_sheet is .Some(_) { count += 1u64 }
+            if fx.xerox_copy is .Some(_) { count += 1u64 }
+            if fx.scan is .Some(_) { count += 1u64 }
+            if count != 1u64 { return .None }
+
+            if fx.roller_marks is .Some(rm) {
+                if (rm.smudge - rm.strength * 0.55f32).abs() < 0.02f32 {
+                    return .Some((.RollerTracks, clamp_f32(rm.strength, 0.10f32, 1.00f32)))
+                }
+            }
+            if fx.thermal_head is .Some(th) {
+                if (th.nozzle_streaks - th.heat_banding * 0.75f32).abs() < 0.02f32 {
+                    return .Some((.ThermalBanding, clamp_f32(th.heat_banding, 0.10f32, 1.20f32)))
+                }
+            }
+            if fx.deboss_sheet is .Some(db) {
+                if (db.light_angle_deg - 135.0f32).abs() < 1.0f32 && (db.width_um - 165.0f32).abs() < 2.0f32 {
+                    return .Some((.DebossRelief, clamp_f32(db.depth, 0.10f32, 1.20f32)))
+                }
+            }
+            if fx.xerox_copy is .Some(xc) {
+                if (xc.contrast - 1.55f32).abs() < 0.02f32 {
+                    return .Some((.XeroxRecopy, clamp_f32(xc.generations.to_f32(), 1.0f32, 5.0f32)))
+                }
+            }
+            .None
+        }
+        _ => .None
+    }
+}
+
+pub fn split_pipeline_steps(steps: [papel.PipelineStep]) -> (Vec<papel.PipelineStep>, StackPasses) {
+    let out = StackPasses.default()
+    let split_idx = steps.len()
+    let next_max_order: u8 = 255u8
+
+    while split_idx > 0u64 {
+        let matched = match_studio_stack_step(steps[split_idx - 1u64])
+        let .Some((pass_id, val)) = matched else { break }
+        let ord = pass_id.physical_order()
+        if ord >= next_max_order { break }
+        match pass_id {
+            .RollerTracks => { out.roller_tracks = true; out.roller_marks_amt = val }
+            .ThermalBanding => { out.thermal_banding = true; out.thermal_banding_amt = val }
+            .DebossRelief => { out.deboss_relief = true; out.deboss_depth = val }
+            .XeroxRecopy => { out.xerox_recopy = true; out.xerox_generations = val }
+        }
+        next_max_order = ord
+        split_idx -= 1u64
+    }
+
+    let extra: Vec<papel.PipelineStep> = []
+    for i in 0..split_idx {
+        extra.push(steps[i].clone())
+    }
+    (extra, out)
+}
+
+pub fn StackPasses.apply_cli_spec(mut sp: StackPasses, spec: str) fails { papel.PapelError } {
+    let trimmed = spec.trim()
+    if trimmed.is_empty() {
+        fail papel.err("empty --stack specification")
+    }
+    let sep_idx = find_sep_idx(trimmed)
+    let raw_name = trimmed.clone()
+    let raw_val: Option<str> = .None
+    if sep_idx is .Some(idx) {
+        raw_name = trimmed[0..idx].trim()
+        raw_val = .Some(trimmed[idx + 1u64..trimmed.len()].trim())
+    }
+    let parsed_val: Option<f32> = match raw_val {
+        .Some(v) => {
+            let n = try { std.num.parse_f64(v)? } catch { _ => fail papel.err("invalid numeric value '$v' in --stack '$spec'") }
+            if !n.is_finite() { fail papel.err("non-finite value '$v' in --stack '$spec'") }
+            .Some(n.to_f32())
+        }
+        .None => .None
+    }
+    let low = papel.ascii_lower(raw_name)
+    if low == "xerox" || low == "xerox_copy" || low == "xerox-copy" || low == "xerox_recopy" || low == "xerox-recopy" {
+        sp.xerox_recopy = true
+        if parsed_val is .Some(v) { sp.xerox_generations = clamp_f32(v.round(), 1.0f32, 5.0f32) }
+    } else if low == "deboss" || low == "deboss_sheet" || low == "deboss-sheet" || low == "deboss_relief" || low == "deboss-relief" {
+        sp.deboss_relief = true
+        if parsed_val is .Some(v) { sp.deboss_depth = clamp_f32(v, 0.10f32, 1.20f32) }
+    } else if low == "thermal" || low == "thermal_head" || low == "thermal-head" || low == "thermal_banding" || low == "thermal-banding" {
+        sp.thermal_banding = true
+        if parsed_val is .Some(v) { sp.thermal_banding_amt = clamp_f32(v, 0.10f32, 1.20f32) }
+    } else if low == "roller" || low == "rollers" || low == "roller_marks" || low == "roller-marks" || low == "roller_tracks" || low == "roller-tracks" {
+        sp.roller_tracks = true
+        if parsed_val is .Some(v) { sp.roller_marks_amt = clamp_f32(v, 0.10f32, 1.00f32) }
+    } else {
+        fail papel.err("unknown --stack pass '$raw_name' (expected one of: xerox, deboss, thermal, roller)")
+    }
+}
+
+priv fn find_sep_idx(s: str) -> Option<u64> {
+    let b: [u8] = s
+    for i in 0..b.len() {
+        if b[i] == 58u8 || b[i] == 61u8 { return .Some(i) } // ':' or '='
+    }
+    .None
+}
+
+pub fn StackPasses.to_cli_append_jsons(sp: StackPasses) -> Vec<str> {
+    let out: Vec<str> = []
+    if sp.roller_tracks {
+        let s = clamp_f32(sp.roller_marks_amt, 0.10f32, 1.00f32)
+        let sm = s * 0.55f32
+        out.push("{\"roller_marks\":{\"strength\":${fmt_clean(s)},\"smudge\":${fmt_clean(sm)}}}")
+    }
+    if sp.thermal_banding {
+        let hb = clamp_f32(sp.thermal_banding_amt, 0.10f32, 1.20f32)
+        out.push("{\"thermal_head\":{\"heat_banding\":${fmt_clean(hb)},\"nozzle_streaks\":${fmt_clean(hb * 0.75f32)},\"fade\":${fmt_clean(hb * 0.22f32)},\"dot_px\":2.2}}")
+    }
+    if sp.deboss_relief {
+        let d = clamp_f32(sp.deboss_depth, 0.10f32, 1.20f32)
+        out.push("{\"deboss_sheet\":{\"depth\":${fmt_clean(d)},\"light_angle_deg\":135,\"width_um\":165}}")
+    }
+    if sp.xerox_recopy {
+        let g = clamp_f32(sp.xerox_generations.round(), 1.0f32, 5.0f32).to_u64()
+        out.push("{\"xerox_copy\":{\"generations\":$g,\"contrast\":1.55,\"midtone_breakup\":0.38,\"speckle\":0.35,\"streaks\":0.28,\"border_shadow\":0.48,\"skew_per_gen_deg\":0.25,\"color_ghost\":0.18}}")
+    }
+    out
+}
+
+// ============================================================================
+// Slider Specs & Formatting
+// ============================================================================
+
+pub struct SliderSpec {
+    pub id: SliderId
+    pub key: str
+    pub label: str
+    pub min: f32
+    pub max: f32
+    pub step: f32
+    pub unit: str
+    pub decimals: u64
+}
+
+pub fn SliderSpec.format_value(spec: SliderSpec, val: f32) -> str {
+    let v = if val.is_finite() {
+        if val.abs() < 1e-7f32 { 0.0f32 } else { val }
+    } else {
+        0.0f32
+    }
+    let num = fmt_fixed(v.to_f64(), spec.decimals)
+    if spec.unit.is_empty() {
+        num
+    } else if spec.unit == "°" {
+        "${num}°"
+    } else {
+        "$num ${spec.unit}"
+    }
+}
+
+pub fn core_sliders() -> Vec<SliderSpec> {
+    [
+        SliderSpec { id: .Seed, key: "page.seed", label: "Seed", min: 0.0f32, max: 100.0f32, step: 1.0f32, unit: "", decimals: 0u64 },
+        SliderSpec { id: .PaperYellowing, key: "paper.yellowing", label: "Paper Yellowing", min: 0.0f32, max: 0.5f32, step: 0.01f32, unit: "", decimals: 2u64 },
+        SliderSpec { id: .PaperGrain, key: "paper.grain", label: "Paper Grain", min: 0.0f32, max: 0.15f32, step: 0.001f32, unit: "", decimals: 3u64 },
+        SliderSpec { id: .PaperFibres, key: "paper.fibres", label: "Paper Fibers", min: 0.0f32, max: 1.0f32, step: 0.02f32, unit: "", decimals: 2u64 },
+        SliderSpec { id: .ScanBlur, key: "scan.blur_um", label: "Scan Blur", min: 0.0f32, max: 100.0f32, step: 1.0f32, unit: "µm", decimals: 0u64 },
+        SliderSpec { id: .ScanNoise, key: "scan.noise", label: "Scan Noise", min: 0.0f32, max: 0.04f32, step: 0.001f32, unit: "", decimals: 3u64 },
+    ]
+}
+
+pub fn process_sliders(kind: ProcessKind) -> Vec<SliderSpec> {
+    match kind {
+        .CmykOffset => [
+            SliderSpec { id: .CmykLpi, key: "press.lpi", label: "Screen LPI", min: 35.0f32, max: 150.0f32, step: 1.0f32, unit: "lpi", decimals: 0u64 },
+            SliderSpec { id: .CmykDotGain, key: "press.dot_gain", label: "Dot Gain", min: 0.0f32, max: 0.45f32, step: 0.01f32, unit: "", decimals: 2u64 },
+            SliderSpec { id: .CmykPlateDrift, key: "press.misregistration_um", label: "Plate Drift", min: 0.0f32, max: 400.0f32, step: 5.0f32, unit: "µm", decimals: 0u64 },
+            SliderSpec { id: .CmykInkSpread, key: "press.ink_spread_um", label: "Ink Spread", min: 0.0f32, max: 30.0f32, step: 0.5f32, unit: "µm", decimals: 1u64 },
+        ]
+        .Riso => [
+            SliderSpec { id: .RisoInkGrain, key: "riso.ink_grain", label: "Ink Grain", min: 0.0f32, max: 0.6f32, step: 0.01f32, unit: "", decimals: 2u64 },
+            SliderSpec { id: .RisoDrumDrift, key: "riso.drum_drift_um", label: "Drum Drift", min: 0.0f32, max: 400.0f32, step: 5.0f32, unit: "µm", decimals: 0u64 },
+            SliderSpec { id: .RisoRollerMarks, key: "riso.roller_marks", label: "Roller Marks", min: 0.0f32, max: 0.8f32, step: 0.02f32, unit: "", decimals: 2u64 },
+            SliderSpec { id: .RisoSmudge, key: "riso.smudge", label: "Smudge", min: 0.0f32, max: 0.6f32, step: 0.02f32, unit: "", decimals: 2u64 },
+            SliderSpec { id: .RisoOverprint, key: "riso.overprint_multiply", label: "Overprint", min: 0.5f32, max: 1.0f32, step: 0.01f32, unit: "", decimals: 2u64 },
+        ]
+        .Xerox => [
+            SliderSpec { id: .XeroxGenerations, key: "xerox.generations", label: "Generations", min: 1.0f32, max: 6.0f32, step: 1.0f32, unit: "gen", decimals: 0u64 },
+            SliderSpec { id: .XeroxContrast, key: "xerox.contrast", label: "Contrast", min: 1.0f32, max: 3.0f32, step: 0.05f32, unit: "", decimals: 2u64 },
+            SliderSpec { id: .XeroxSpeckle, key: "xerox.speckle", label: "Drum Speckle", min: 0.0f32, max: 1.0f32, step: 0.02f32, unit: "", decimals: 2u64 },
+            SliderSpec { id: .XeroxStreaks, key: "xerox.streaks", label: "Fuser Streaks", min: 0.0f32, max: 0.8f32, step: 0.02f32, unit: "", decimals: 2u64 },
+            SliderSpec { id: .XeroxBorderShadow, key: "xerox.border_shadow", label: "Border Shadow", min: 0.0f32, max: 1.0f32, step: 0.02f32, unit: "", decimals: 2u64 },
+        ]
+        .Letterpress => [
+            SliderSpec { id: .LetterpressDeboss, key: "letterpress.deboss", label: "Deboss Depth", min: 0.0f32, max: 1.0f32, step: 0.02f32, unit: "", decimals: 2u64 },
+            SliderSpec { id: .LetterpressLightAngle, key: "letterpress.light_angle_deg", label: "Light Angle", min: 0.0f32, max: 360.0f32, step: 5.0f32, unit: "°", decimals: 0u64 },
+            SliderSpec { id: .LetterpressSquashHalo, key: "letterpress.squash_halo", label: "Squash Halo", min: 0.0f32, max: 1.0f32, step: 0.02f32, unit: "", decimals: 2u64 },
+            SliderSpec { id: .LetterpressWoodgrain, key: "letterpress.woodgrain", label: "Woodgrain", min: 0.0f32, max: 0.8f32, step: 0.02f32, unit: "", decimals: 2u64 },
+        ]
+        .Thermal => [
+            SliderSpec { id: .ThermalDotPx, key: "thermal.dot_px", label: "Dot Size", min: 1.0f32, max: 4.0f32, step: 0.5f32, unit: "px", decimals: 1u64 },
+            SliderSpec { id: .ThermalHeatBanding, key: "thermal.heat_banding", label: "Heat Banding", min: 0.0f32, max: 0.8f32, step: 0.02f32, unit: "", decimals: 2u64 },
+            SliderSpec { id: .ThermalNozzleStreaks, key: "thermal.nozzle_streaks", label: "Nozzle Streaks", min: 0.0f32, max: 0.5f32, step: 0.02f32, unit: "", decimals: 2u64 },
+            SliderSpec { id: .ThermalFade, key: "thermal.fade", label: "Thermal Fade", min: 0.0f32, max: 0.6f32, step: 0.02f32, unit: "", decimals: 2u64 },
+        ]
+    }
+}
+
+// ============================================================================
+// Preset Catalog & Ordering
+// ============================================================================
+
+pub struct PresetOption {
+    pub name: str
+    pub short_label: str
+    pub category: str
+}
+
+pub fn preset_short_label(name: str) -> str {
+    if name == "cmyk-comic-1964" { return "CMYK Comic" }
+    if name == "cmyk-offset-vintage" { return "Offset Vintage" }
+    if name == "riso-pink-blue" { return "Riso Pink/Blue" }
+    if name == "riso-3c-zine" { return "Riso 3-Color" }
+    if name == "letterpress-broadside" { return "Letterpress" }
+    if name == "xerox-zine-1982" { return "Xerox Zine" }
+    if name == "thermal-receipt" { return "Thermal" }
+    if name == "literary-weekly-1960-bw" { return "Literary Weekly" }
+    if name == "mail-order-catalog-1963" { return "Mail-Order Catalog" }
+    if name == "newspaper-1961" { return "Newspaper 1961" }
+    if name == "science-mechanics-1960-backpage" { return "Science & Mech" }
+    if name == "general-weekly-1962-4c" { return "General Weekly" }
+    humanize_slug(name)
+}
+
+priv fn process_order_rank(name: str) -> u64 {
+    if name == "cmyk-comic-1964" { 0u64 }
+    else if name == "cmyk-offset-vintage" { 1u64 }
+    else if name == "riso-pink-blue" { 2u64 }
+    else if name == "riso-3c-zine" { 3u64 }
+    else if name == "letterpress-broadside" { 4u64 }
+    else if name == "xerox-zine-1982" { 5u64 }
+    else if name == "thermal-receipt" { 6u64 }
+    else { 99u64 }
+}
+
+pub fn available_presets() -> Vec<PresetOption> needs { std.sys.Env, std.sys.Fs } {
+    let infos = try { papel.list_presets()? } catch { _ => return [] }
+    let opts: Vec<PresetOption> = []
+    for info in infos {
+        if info.usable {
+            opts.push(PresetOption {
+                name: info.name.clone(),
+                short_label: preset_short_label(info.name),
+                category: info.category.clone(),
+            })
+        }
+    }
+    // Insertion sort: process presets first in PROCESS_ORDER, then publication presets by name.
+    let n = opts.len()
+    let i: u64 = 1u64
+    while i < n {
+        let j = i
+        while j > 0u64 && preset_less(opts[j], opts[j - 1u64]) {
+            let tmp = opts[j].clone()
+            opts[j] = opts[j - 1u64].clone()
+            opts[j - 1u64] = move tmp
+            j -= 1u64
+        }
+        i += 1u64
+    }
+    opts
+}
+
+priv fn preset_less(a: PresetOption, b: PresetOption) -> bool {
+    let ac = if a.category == "process" { 0u64 } else { 1u64 }
+    let bc = if b.category == "process" { 0u64 } else { 1u64 }
+    if ac != bc { return ac < bc }
+    if ac == 0u64 {
+        let ar = process_order_rank(a.name)
+        let br = process_order_rank(b.name)
+        if ar != br { return ar < br }
+    }
+    a.name < b.name
+}
+
+pub fn short_preset_label(preset: str, presets: [PresetOption]) -> str {
+    for p in presets {
+        if p.name == preset { return p.short_label.clone() }
+    }
+    let h = humanize_slug(preset)
+    if h.is_empty() { preset } else { h }
+}
+
+// ============================================================================
+// Live Parameter Session
+// ============================================================================
+
+pub struct ParamSession {
+    pub preset_name: str
+    pub baseline: papel.PressParams
+    pub current: papel.PressParams
+    pub baseline_recipe: Option<papel.Recipe>
+    pub active_recipe: Option<papel.Recipe>
+    pub recipe_path: Option<str>
+    pub extra_appended_steps: Vec<papel.PipelineStep>
+    pub baseline_stack_passes: StackPasses
+    pub stack_passes: StackPasses
+    pub baseline_seed: i64
+    pub seed: i64
+}
+
+pub fn ParamSession.from_preset(name: str) -> ParamSession needs { std.sys.Env, std.sys.Fs } fails { papel.PapelError } {
+    let loaded = papel.load_preset(name)?
+    let seed = loaded.page.seed
+    ParamSession {
+        preset_name: loaded.name.clone(),
+        baseline: loaded.clone(),
+        current: loaded,
+        baseline_recipe: .None,
+        active_recipe: .None,
+        recipe_path: .None,
+        extra_appended_steps: [],
+        baseline_stack_passes: StackPasses.default(),
+        stack_passes: StackPasses.default(),
+        baseline_seed: seed,
+        seed,
+    }
+}
+
+pub fn ParamSession.from_recipe(recipe: papel.Recipe, recipe_path: Option<str>) -> ParamSession {
+    let seed = recipe.seed
+    let name = if recipe.name.is_empty() { "recipe" } else { recipe.name.clone() }
+    ParamSession {
+        preset_name: name,
+        baseline: papel.PressParams.default(),
+        current: papel.PressParams.default(),
+        baseline_recipe: .Some(recipe.clone()),
+        active_recipe: .Some(recipe.clone()),
+        recipe_path: recipe_path.clone(),
+        extra_appended_steps: [],
+        baseline_stack_passes: StackPasses.default(),
+        stack_passes: StackPasses.default(),
+        baseline_seed: seed,
+        seed,
+    }
+}
+
+pub fn ParamSession.is_recipe(s: ParamSession) -> bool {
+    s.active_recipe is .Some(_)
+}
+
+pub fn ParamSession.process_kind(s: ParamSession) -> ProcessKind {
+    ProcessKind.from_params(s.current)
+}
+
+pub fn ParamSession.set_baseline_seed(mut s: ParamSession, seed: i64) {
+    s.baseline_seed = seed
+    s.seed = seed
+    s.baseline.page.seed = seed
+    s.current.page.seed = seed
+    if s.baseline_recipe is .Some(br) {
+        let b = br.clone()
+        b.seed = seed
+        s.baseline_recipe = .Some(b)
+    }
+    if s.active_recipe is .Some(ar) {
+        let a = ar.clone()
+        a.seed = seed
+        s.active_recipe = .Some(a)
+    }
+}
+
+pub fn ParamSession.set_stack_passes(mut s: ParamSession, sp: StackPasses) {
+    s.baseline_stack_passes = sp
+    s.stack_passes = sp
+}
+
+pub fn ParamSession.all_appended_steps(s: ParamSession) -> Vec<papel.PipelineStep> {
+    let out: Vec<papel.PipelineStep> = []
+    for st in s.extra_appended_steps { out.push(st.clone()) }
+    for st in s.stack_passes.to_pipeline_steps() { out.push(st.clone()) }
+    out
+}
+
+pub fn ParamSession.effective_recipe(s: ParamSession) -> Option<papel.Recipe> {
+    match s.active_recipe {
+        .Some(base) => {
+            let r = base.clone()
+            r.seed = s.seed
+            for st in s.all_appended_steps() {
+                r.steps.push(st.clone())
+            }
+            .Some(r)
+        }
+        .None => .None
+    }
+}
+
+priv fn vec2_norm(v: [f32; 2]) -> f32 {
+    (v[0] * v[0] + v[1] * v[1]).sqrt()
+}
+
+priv fn cmyk_max_drift(params: papel.PressParams) -> f32 {
+    let best = 0.0f32
+    let keys: Vec<str> = ["C", "M", "Y", "S"]
+    for k in keys {
+        if params.press.misregistration_um.get_view(k) is .Some(v) {
+            let n = vec2_norm([v[0], v[1]])
+            if n > best { best = n }
+        }
+    }
+    best
+}
+
+priv fn riso_max_drift(params: papel.PressParams) -> f32 {
+    let best = 0.0f32
+    for d in params.riso.drums {
+        let n = vec2_norm(d.misregistration_um)
+        if n > best { best = n }
+    }
+    best
+}
+
+pub fn ParamSession.get(s: ParamSession, id: SliderId) -> f32 {
+    match id {
+        .Seed => s.seed.to_f32()
+        .PaperYellowing => s.current.paper.yellowing
+        .PaperGrain => s.current.paper.grain
+        .PaperFibres => s.current.paper.fibres
+        .ScanBlur => s.current.scan.blur_um
+        .ScanNoise => s.current.scan.noise
+        .CmykLpi => s.current.press.lpi
+        .CmykDotGain => s.current.press.dot_gain
+        .CmykPlateDrift => cmyk_max_drift(s.current)
+        .CmykInkSpread => s.current.press.ink_spread_um
+        .RisoInkGrain => s.current.riso.ink_grain
+        .RisoDrumDrift => riso_max_drift(s.current)
+        .RisoRollerMarks => s.current.riso.roller_marks
+        .RisoSmudge => s.current.riso.smudge
+        .RisoOverprint => s.current.riso.overprint_multiply
+        .XeroxGenerations => s.current.xerox.generations.to_f32()
+        .XeroxContrast => s.current.xerox.contrast
+        .XeroxSpeckle => s.current.xerox.speckle
+        .XeroxStreaks => s.current.xerox.streaks
+        .XeroxBorderShadow => s.current.xerox.border_shadow
+        .LetterpressDeboss => s.current.letterpress.deboss
+        .LetterpressLightAngle => s.current.letterpress.light_angle_deg
+        .LetterpressSquashHalo => s.current.letterpress.squash_halo
+        .LetterpressWoodgrain => s.current.letterpress.woodgrain
+        .ThermalDotPx => s.current.thermal.dot_px
+        .ThermalHeatBanding => s.current.thermal.heat_banding
+        .ThermalNozzleStreaks => s.current.thermal.nozzle_streaks
+        .ThermalFade => s.current.thermal.fade
+        .StackXeroxGenerations => s.stack_passes.xerox_generations
+        .StackDebossDepth => s.stack_passes.deboss_depth
+        .StackThermalBanding => s.stack_passes.thermal_banding_amt
+        .StackRollerMarks => s.stack_passes.roller_marks_amt
+    }
+}
+
+pub fn ParamSession.set(mut s: ParamSession, id: SliderId, value: f32) {
+    if !value.is_finite() { return }
+    match id {
+        .Seed => {
+            let sv = clamp_f32(value.round(), 0.0f32, 100000.0f32).to_i64()
+            s.seed = sv
+            s.current.page.seed = sv
+            if s.active_recipe is .Some(ar) {
+                let r = ar.clone()
+                r.seed = sv
+                s.active_recipe = .Some(r)
+            }
+        }
+        .PaperYellowing => { s.current.paper.yellowing = clamp_f32(value, 0.0f32, 0.5f32) }
+        .PaperGrain => { s.current.paper.grain = clamp_f32(value, 0.0f32, 0.15f32) }
+        .PaperFibres => { s.current.paper.fibres = clamp_f32(value, 0.0f32, 1.0f32) }
+        .ScanBlur => { s.current.scan.blur_um = clamp_f32(value, 0.0f32, 100.0f32) }
+        .ScanNoise => { s.current.scan.noise = clamp_f32(value, 0.0f32, 0.04f32) }
+        .CmykLpi => { s.current.press.lpi = clamp_f32(value.round(), 35.0f32, 150.0f32) }
+        .CmykDotGain => { s.current.press.dot_gain = clamp_f32(value, 0.0f32, 0.45f32) }
+        .CmykPlateDrift => { set_cmyk_drift(mut s.current, s.baseline, clamp_f32(value, 0.0f32, 400.0f32)) }
+        .CmykInkSpread => { s.current.press.ink_spread_um = clamp_f32(value, 0.0f32, 30.0f32) }
+        .RisoInkGrain => { s.current.riso.ink_grain = clamp_f32(value, 0.0f32, 0.6f32) }
+        .RisoDrumDrift => { set_riso_drift(mut s.current, s.baseline, clamp_f32(value, 0.0f32, 400.0f32)) }
+        .RisoRollerMarks => { s.current.riso.roller_marks = clamp_f32(value, 0.0f32, 0.8f32) }
+        .RisoSmudge => { s.current.riso.smudge = clamp_f32(value, 0.0f32, 0.6f32) }
+        .RisoOverprint => { s.current.riso.overprint_multiply = clamp_f32(value, 0.5f32, 1.0f32) }
+        .XeroxGenerations => { s.current.xerox.generations = clamp_f32(value.round(), 1.0f32, 6.0f32).to_u64() }
+        .XeroxContrast => { s.current.xerox.contrast = clamp_f32(value, 1.0f32, 3.0f32) }
+        .XeroxSpeckle => { s.current.xerox.speckle = clamp_f32(value, 0.0f32, 1.0f32) }
+        .XeroxStreaks => { s.current.xerox.streaks = clamp_f32(value, 0.0f32, 0.8f32) }
+        .XeroxBorderShadow => { s.current.xerox.border_shadow = clamp_f32(value, 0.0f32, 1.0f32) }
+        .LetterpressDeboss => { s.current.letterpress.deboss = clamp_f32(value, 0.0f32, 1.0f32) }
+        .LetterpressLightAngle => { s.current.letterpress.light_angle_deg = clamp_f32(value, 0.0f32, 360.0f32) }
+        .LetterpressSquashHalo => { s.current.letterpress.squash_halo = clamp_f32(value, 0.0f32, 1.0f32) }
+        .LetterpressWoodgrain => { s.current.letterpress.woodgrain = clamp_f32(value, 0.0f32, 0.8f32) }
+        .ThermalDotPx => { s.current.thermal.dot_px = clamp_f32(value, 1.0f32, 4.0f32) }
+        .ThermalHeatBanding => { s.current.thermal.heat_banding = clamp_f32(value, 0.0f32, 0.8f32) }
+        .ThermalNozzleStreaks => { s.current.thermal.nozzle_streaks = clamp_f32(value, 0.0f32, 0.5f32) }
+        .ThermalFade => { s.current.thermal.fade = clamp_f32(value, 0.0f32, 0.6f32) }
+        .StackXeroxGenerations => { s.stack_passes.xerox_generations = clamp_f32(value.round(), 1.0f32, 5.0f32) }
+        .StackDebossDepth => { s.stack_passes.deboss_depth = clamp_f32(value, 0.10f32, 1.20f32) }
+        .StackThermalBanding => { s.stack_passes.thermal_banding_amt = clamp_f32(value, 0.10f32, 1.20f32) }
+        .StackRollerMarks => { s.stack_passes.roller_marks_amt = clamp_f32(value, 0.10f32, 1.00f32) }
+    }
+}
+
+priv fn set_cmyk_drift(mut cur: papel.PressParams, base: papel.PressParams, mag: f32) {
+    let base_max = cmyk_max_drift(base)
+    let keys: Vec<str> = ["C", "M", "Y", "S"]
+    let fallback: Vec<[f32; 2]> = [
+        [0.8395702f32, -0.5432512f32],
+        [-0.6804511f32, 0.7327935f32],
+        [0.4902612f32, 0.8715755f32],
+        [-0.8f32, -0.6f32],
+    ]
+    if base_max > 1e-3f32 {
+        let ratio = mag / base_max
+        for i in 0..keys.len() {
+            let k = keys[i].clone()
+            if base.press.misregistration_um.get_view(k) is .Some(v) {
+                cur.press.misregistration_um.insert(k, [v[0] * ratio, v[1] * ratio])
+            }
+        }
+    } else {
+        for i in 0..3u64 {
+            cur.press.misregistration_um.insert(keys[i].clone(), [fallback[i][0] * mag, fallback[i][1] * mag])
+        }
+    }
+}
+
+priv fn set_riso_drift(mut cur: papel.PressParams, base: papel.PressParams, mag: f32) {
+    let base_max = riso_max_drift(base)
+    let fallback: Vec<[f32; 2]> = [
+        [0.8320503f32, -0.5547002f32],
+        [-0.7281805f32, 0.6853854f32],
+        [0.6294242f32, -0.7770619f32],
+        [-0.8f32, -0.6f32],
+    ]
+    if base_max > 1e-3f32 {
+        let ratio = mag / base_max
+        for i in 0..cur.riso.drums.len() {
+            if i < base.riso.drums.len() {
+                let bv = base.riso.drums[i].misregistration_um
+                cur.riso.drums[i].misregistration_um = [bv[0] * ratio, bv[1] * ratio]
+            }
+        }
+    } else {
+        for i in 0..cur.riso.drums.len() {
+            let dir = fallback[i % fallback.len()]
+            cur.riso.drums[i].misregistration_um = [dir[0] * mag, dir[1] * mag]
+        }
+    }
+}
+
+pub fn ParamSession.is_dirty(s: ParamSession) -> bool {
+    if s.seed != s.baseline_seed { return true }
+    if !StackPasses.eq_passes(s.stack_passes, s.baseline_stack_passes) { return true }
+    if s.is_recipe() { return false }
+
+    let tmp_base = ParamSession {
+        preset_name: s.preset_name.clone(),
+        baseline: s.baseline.clone(),
+        current: s.baseline.clone(),
+        baseline_recipe: .None,
+        active_recipe: .None,
+        recipe_path: .None,
+        extra_appended_steps: [],
+        baseline_stack_passes: s.baseline_stack_passes,
+        stack_passes: s.baseline_stack_passes,
+        baseline_seed: s.baseline_seed,
+        seed: s.baseline_seed,
+    }
+    for sp in core_sliders() {
+        if (s.get(sp.id) - tmp_base.get(sp.id)).abs() > 1e-4f32 { return true }
+    }
+    for sp in process_sliders(s.process_kind()) {
+        if (s.get(sp.id) - tmp_base.get(sp.id)).abs() > 1e-4f32 { return true }
+    }
+    false
+}
+
+pub fn ParamSession.reset(mut s: ParamSession) {
+    s.current = s.baseline.clone()
+    s.seed = s.baseline_seed
+    s.current.page.seed = s.baseline_seed
+    s.active_recipe = match s.baseline_recipe {
+        .Some(r) => .Some(r.clone())
+        .None => .None
+    }
+    s.stack_passes = s.baseline_stack_passes
+}
+
+pub fn ParamSession.build_cli_command(s: ParamSession, input_path: Option<str>, block: bool) -> str {
+    let parts: Vec<str> = ["papel", "render"]
+    if s.is_recipe() {
+        let rp = s.recipe_path ?? "<recipe.yaml>"
+        parts.push("--recipe")
+        parts.push(shell_quote(rp))
+    } else {
+        parts.push("--preset")
+        parts.push(shell_quote(s.preset_name))
+    }
+
+    match input_path {
+        .Some(p) => {
+            if is_spec_ext(p) {
+                parts.push("--spec")
+            } else {
+                parts.push("--artwork")
+            }
+            parts.push(shell_quote(p))
+        }
+        .None => {
+            parts.push("--artwork")
+            parts.push("<input.png>")
+        }
+    }
+
+    if block { parts.push("--block") }
+    if s.seed != 0i64 || s.seed != s.baseline_seed {
+        parts.push("--seed")
+        parts.push("${s.seed}")
+    }
+
+    if !s.is_recipe() {
+        let tmp_base = ParamSession {
+            preset_name: s.preset_name.clone(),
+            baseline: s.baseline.clone(),
+            current: s.baseline.clone(),
+            baseline_recipe: .None,
+            active_recipe: .None,
+            recipe_path: .None,
+            extra_appended_steps: [],
+            baseline_stack_passes: s.baseline_stack_passes,
+            stack_passes: s.baseline_stack_passes,
+            baseline_seed: s.baseline_seed,
+            seed: s.baseline_seed,
+        }
+        for sp in core_sliders() {
+            if sp.id is .Seed { continue }
+            let cv = s.get(sp.id)
+            let bv = tmp_base.get(sp.id)
+            if (cv - bv).abs() > 1e-4f32 {
+                parts.push("--set")
+                parts.push(shell_quote("${sp.key}=${fmt_clean(cv)}"))
+            }
+        }
+        for sp in process_sliders(s.process_kind()) {
+            let cv = s.get(sp.id)
+            let bv = tmp_base.get(sp.id)
+            if (cv - bv).abs() > 1e-4f32 {
+                if sp.id is .CmykPlateDrift || sp.id is .RisoDrumDrift {
+                    // Skip vector-norm slider in simple --set; individual plate offsets live in JSON
+                    continue
+                }
+                parts.push("--set")
+                parts.push(shell_quote("${sp.key}=${fmt_clean(cv)}"))
+            }
+        }
+    }
+
+    for st in s.extra_appended_steps {
+        parts.push("--append")
+        parts.push(shell_quote(st.to_dyn().to_json(false)))
+    }
+    for js in s.stack_passes.to_cli_append_jsons() {
+        parts.push("--append")
+        parts.push(shell_quote(js))
+    }
+
+    join_str(parts, " ")
+}
+
+// ============================================================================
+// Small Formatting & Math Helpers
+// ============================================================================
+
+pub fn clamp_f32(v: f32, lo: f32, hi: f32) -> f32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+pub fn fmt_fixed(v: f64, decimals: u64) -> str {
+    if !v.is_finite() { return "0" }
+    let neg = v < 0.0
+    let av = if neg { -v } else { v }
+    let scale = 1.0f64
+    for _ in 0u64..decimals { scale *= 10.0f64 }
+    let scaled = (av * scale + 0.5f64).floor().to_u64()
+    if decimals == 0u64 {
+        return if neg && scaled > 0u64 { "-$scaled" } else { "$scaled" }
+    }
+    let div: u64 = 1u64
+    for _ in 0u64..decimals { div *= 10u64 }
+    let int_part = scaled / div
+    let frac_part = scaled % div
+    let frac_str = "$frac_part"
+    while frac_str.len() < decimals {
+        frac_str = "0$frac_str"
+    }
+    let prefix = if neg && scaled > 0u64 { "-" } else { "" }
+    "$prefix$int_part.$frac_str"
+}
+
+pub fn fmt_clean(v: f32) -> str {
+    let s = fmt_fixed(v.to_f64(), 4u64)
+    let has_dot = false
+    let b: [u8] = s
+    for c in b {
+        if c == 46u8 { has_dot = true }
+    }
+    if !has_dot { return s }
+    while s.ends_with("0") && s.len() > 1u64 {
+        s = s[0..s.len() - 1u64].clone()
+    }
+    if s.ends_with(".") && s.len() > 1u64 {
+        s = s[0..s.len() - 1u64].clone()
+    }
+    if s == "-0" { "0" } else { s }
+}
+
+pub fn humanize_slug(raw: str) -> str {
+    let b: [u8] = raw.trim()
+    let out = std.bytes.Bytes.with_capacity(b.len() + 4u64)
+    let cap_next = true
+    let wrote_any = false
+    for c in b {
+        if c == 45u8 || c == 95u8 || c == 32u8 { // '-', '_', ' '
+            if wrote_any && !cap_next {
+                out.push_byte(32u8)
+                cap_next = true
+            }
+        } else {
+            let ch = if cap_next && c >= 97u8 && c <= 122u8 { c - 32u8 } else { c }
+            out.push_byte(ch)
+            cap_next = false
+            wrote_any = true
+        }
+    }
+    let s = try { out.to_str()? } catch { _ => raw }
+    s.trim()
+}
+
+pub fn is_spec_ext(path: str) -> bool {
+    let low = papel.ascii_lower(path)
+    low.ends_with(".yaml") || low.ends_with(".yml") || low.ends_with(".json")
+}
+
+pub fn shell_quote(s: str) -> str {
+    if s.is_empty() { return "''" }
+    let safe = true
+    let b: [u8] = s
+    for c in b {
+        let ok = (c >= 97u8 && c <= 122u8)
+            || (c >= 65u8 && c <= 90u8)
+            || (c >= 48u8 && c <= 57u8)
+            || c == 45u8 || c == 95u8 || c == 46u8 || c == 47u8 || c == 58u8 || c == 61u8
+        if !ok { safe = false; break }
+    }
+    if safe { return s.clone() }
+    let out = std.bytes.Bytes.with_capacity(b.len() + 4u64)
+    out.push_byte(39u8) // '\''
+    for c in b {
+        if c == 39u8 {
+            out.push_byte(39u8)
+            out.push_byte(92u8)
+            out.push_byte(39u8)
+            out.push_byte(39u8)
+        } else {
+            out.push_byte(c)
+        }
+    }
+    out.push_byte(39u8)
+    try { out.to_str()? } catch { _ => s }
+}
+
+pub fn join_str(items: [str], sep: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(64u64)
+    for i in 0..items.len() {
+        if i > 0u64 { out.push_str(sep) }
+        out.push_str(items[i])
+    }
+    try { out.to_str()? } catch { _ => "" }
+}
+
+// ============================================================================
+// Unit Tests
+// ============================================================================
+
+test "studio stack passes roundtrip and physical ordering" {
+    let sp = StackPasses.default()
+    sp.apply_cli_spec("xerox:3")?
+    sp.apply_cli_spec("roller:0.5")?
+    sp.apply_cli_spec("deboss:0.85")?
+    assert(sp.enabled_count() == 3u64)
+
+    let steps = sp.to_pipeline_steps()
+    assert(steps.len() == 3u64)
+
+    let (extra, recovered) = split_pipeline_steps(steps)
+    assert(extra.is_empty())
+    assert(StackPasses.eq_passes(sp, recovered))
+}
+
+test "studio helpers formatting and loupe crop" {
+    assert(humanize_slug("riso-pink-blue") == "Riso Pink Blue")
+    assert(format_timestamp_short("2026-12-27T19:55:44Z") == "12-27 19:55")
+    assert(fmt_clean(0.4500f32) == "0.45")
+    assert(fmt_clean(2.0f32) == "2")
+
+    let (x0, y0, cw, ch) = compute_loupe_crop_rect(1200u64, 1600u64, 0.5f32, 0.5f32, 520u64)
+    assert(cw == 520u64 && ch == 520u64)
+    assert(x0 == 340u64 && y0 == 540u64)
+}

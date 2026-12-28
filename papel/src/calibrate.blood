@@ -1,0 +1,394 @@
+namespace papel
+
+// ============================================================================
+// Realism Calibration & 22-Metric Scorer against `presets/refstats/<preset>/*.json`
+// ============================================================================
+
+pub const LOW_RES_DPI: f64 = 150.0
+pub const SHARE_FULL: f64 = 0.80
+
+pub struct RealismReport {
+    pub score: f64
+    pub score_raw: f64
+    pub weight_share: f64
+    pub partial: bool
+    pub n_refs: u64
+    pub metrics: std.OrderedMap<str, f64>
+    pub subscores: std.OrderedMap<str, f64>
+    pub warnings: Vec<str>
+    pub scored: bool
+    pub elapsed_ms: f64
+}
+
+priv struct RefEntry {
+    source_key: str
+    dpi: f64
+    color_mode: str
+    stats: DynVal
+}
+
+/// Score a rendered image against a calibrated preset's reference statistics.
+pub fn score_image(
+    img: RgbImg,
+    preset: PressParams,
+    dpi_opt: Option<f64>,
+) -> RealismReport needs { std.sys.Env, std.sys.Fs, std.tasks.Tasks } fails { PapelError } {
+    let t0 = std.perf.now_ns()
+    let ref_paths = preset.refstats_paths()
+    if ref_paths.is_empty() {
+        return RealismReport {
+            score: 0.0, score_raw: 0.0, weight_share: 0.0, partial: true, n_refs: 0u64,
+            metrics: std.OrderedMap.new<str, f64>(), subscores: std.OrderedMap.new<str, f64>(),
+            warnings: ["preset has no refstats"], scored: false, elapsed_ms: elapsed_ms(t0),
+        }
+    }
+
+    let pdir = presets_dir()
+    let all_refs: Vec<RefEntry> = []
+    for rel in ref_paths {
+        let full = std.path.join(pdir, rel)
+        if !(try { std.sys.Fs.exists(full)? } catch { _ => false }) { continue }
+        let text = read_text_file(full)?
+        let d = parse_json_val(text)?
+        let src_key = match d.get_view("source") {
+            .Some(sv) => sv.get_str_or("file", sv.get_str_or("url", rel))
+            .None => rel.clone()
+        }
+        let rdpi = d.get_f64_or("dpi", 300.0)
+        let cmode = d.get_str_or("color_mode", "bw")
+        let st = d.get_cloned("stats") ?? DynVal.empty_map()
+        all_refs.push(RefEntry { source_key: src_key, dpi: rdpi, color_mode: cmode, stats: st })
+    }
+    if all_refs.is_empty() {
+        fail err("no refstats files could be loaded for preset '${preset.name}'")
+    }
+
+    let page_stats = profile_image(img, dpi_opt)
+    let page_dpi = max_f64(page_stats.dpi, 10.0)
+
+    // Group refs by source_key and pick closest DPI per source
+    let grouped = std.OrderedMap.new<str, RefEntry>()
+    for r in all_refs {
+        let replace = match grouped.get_view(r.source_key) {
+            .None => true
+            .Some(prev) => {
+                let d_new = (r.dpi / page_dpi).ln().abs()
+                let d_old = (prev.dpi / page_dpi).ln().abs()
+                d_new < d_old
+            }
+        }
+        if replace {
+            grouped.insert(r.source_key.clone(), r.clone())
+        }
+    }
+    let matched: Vec<RefEntry> = []
+    grouped.for_each { _, r => matched.push(r.clone()) }
+
+    let res_partial = false
+    let is_color = false
+    for r in matched {
+        if (r.dpi / page_dpi).ln().abs() > (1.6f64).ln() { res_partial = true }
+        if r.color_mode != "bw" { is_color = true }
+    }
+    let low_res = page_dpi < LOW_RES_DPI
+
+    let metrics_map = std.OrderedMap.new<str, f64>()
+    let subscores_map = std.OrderedMap.new<str, f64>()
+    let warnings: Vec<str> = []
+
+    let specs: Vec<(str, f64, f64, bool)> = [
+        ("paper_color", 3.0, 2.0, false),
+        ("paper_grain", (1.6f64).ln(), 1.0, false),
+        ("paper_spectrum", 0.25, 1.0, false),
+        ("noise", (1.5f64).ln(), 1.0, false),
+        ("black_point", 6.0, 1.5, false),
+        ("tone_range", 0.15, 0.5, false),
+        ("chroma", 10.0, 1.0, false),
+        ("type_tone", 0.05, 1.0, true),
+        ("edge_width", (1.3f64).ln(), 2.0, true),
+        ("type_spectrum", 0.30, 1.0, true),
+        ("screen_period", 0.15, 2.0, true),
+        ("screen_angle", 5.0, 1.0, true),
+        ("lighting", 0.08, 0.5, true),
+        ("paper_mottle", (1.6f64).ln(), 1.0, true),
+        ("picture_tone", 0.08, 0.5, true),
+        ("edge_spread", (1.4f64).ln(), 1.0, true),
+        ("paper_bands", (1.35f64).ln(), 2.0, true),
+        ("type_core", 0.05, 2.0, true),
+        ("glyph_scatter", (1.5f64).ln(), 1.0, true),
+        ("stroke_width", (1.2f64).ln(), 1.0, true),
+        ("paper_specks", (2.0f64).ln(), 1.0, true),
+    ]
+
+    let scored_w = 0.0
+    let applicable_w = 0.0
+    let log_sum = 0.0
+
+    for spec in specs {
+        let (mname, tol, weight, hi_res_only) = spec
+        if mname == "chroma" && !is_color { continue }
+        if hi_res_only && low_res { continue }
+        applicable_w = applicable_w + weight
+
+        let errs: Vec<f64> = []
+        for r in matched {
+            if eval_metric_err(mname, page_stats, r.stats) is .Some(e) {
+                errs.push(e)
+            }
+        }
+        if errs.is_empty() { continue }
+        errs.sort_by { (a: f64, b: f64) -> std.Ordering =>
+            if a < b { std.Ordering.Less }
+            else if a > b { std.Ordering.Greater }
+            else { std.Ordering.Equal }
+        }
+        // Lower median across matched references
+        let med_err = errs[(errs.len() - 1u64) / 2u64]
+        let sub = (-0.5 * (med_err / tol) * (med_err / tol)).exp()
+        metrics_map.insert(mname.clone(), med_err)
+        subscores_map.insert(mname.clone(), sub)
+        scored_w = scored_w + weight
+        log_sum = log_sum + weight * max_f64(sub, 1e-6).ln()
+        if sub < 0.5 {
+            warnings.push("$mname: sub-score ${format_f64_2(sub)}")
+        }
+    }
+
+    let score_raw = if scored_w > 1e-9 { (log_sum / scored_w).exp() } else { 0.0 }
+    let weight_share = if applicable_w > 1e-9 { scored_w / applicable_w } else { 0.0 }
+    let partial = weight_share < SHARE_FULL || low_res || res_partial
+    let score = if weight_share >= SHARE_FULL { score_raw } else { score_raw * weight_share / SHARE_FULL }
+    if low_res { warnings.push("low resolution (<150 DPI): high-res metrics skipped") }
+    if res_partial { warnings.push("resolution mismatch against reference DPI") }
+
+    RealismReport {
+        score,
+        score_raw,
+        weight_share,
+        partial,
+        n_refs: matched.len(),
+        metrics: metrics_map,
+        subscores: subscores_map,
+        warnings,
+        scored: scored_w > 0.0,
+        elapsed_ms: elapsed_ms(t0),
+    }
+}
+
+priv fn format_f64_2(v: f64) -> str {
+    let scaled = (v * 100.0).round().to_i64()
+    let whole = scaled / 100i64
+    let frac = (scaled % 100i64)
+    let f = if frac < 0i64 { -frac } else { frac }
+    if f < 10i64 { "$whole.0$f" } else { "$whole.$f" }
+}
+
+priv fn dyn_vec3(v: DynVal) -> Option<[f64; 3]> {
+    match v {
+        .Seq(xs) if xs.len() == 3u64 => {
+            match (xs[0].as_f64(), xs[1].as_f64(), xs[2].as_f64()) {
+                (.Some(a), .Some(b), .Some(c)) => .Some([a, b, c])
+                _ => .None
+            }
+        }
+        _ => .None
+    }
+}
+
+priv fn dyn_vec_f64(v: DynVal) -> Vec<f64> {
+    match v {
+        .Seq(xs) => {
+            let out: Vec<f64> = []
+            for x in xs {
+                if x.as_f64() is .Some(f) { out.push(f) }
+            }
+            out
+        }
+        _ => []
+    }
+}
+
+priv fn eval_metric_err(name: str, a: PageStats, r: DynVal) -> Option<f64> {
+    if name == "paper_color" {
+        let .Some(rv) = r.get_view("paper_lab") else { return .None }
+        let .Some(rlab) = dyn_vec3(rv) else { return .None }
+        return .Some(delta_e2000(a.paper_lab, rlab))
+    }
+    if name == "black_point" {
+        let .Some(rv) = r.get_view("black_lab") else { return .None }
+        let .Some(rlab) = dyn_vec3(rv) else { return .None }
+        return .Some(delta_e2000(a.black_lab, rlab))
+    }
+    if name == "paper_grain" {
+        let rf = r.get_f64_or("paper_grain", -1.0)
+        if rf > 1e-6 && a.paper_grain > 1e-6 { return .Some((a.paper_grain / rf).ln().abs()) }
+        return .None
+    }
+    if name == "noise" {
+        let rf = r.get_f64_or("noise", -1.0)
+        if rf > 1e-6 && a.noise > 1e-6 { return .Some((a.noise / rf).ln().abs()) }
+        return .None
+    }
+    if name == "paper_spectrum" {
+        let .Some(rv) = r.get_view("paper_spectrum") else { return .None }
+        return log10_spec_diff(a.paper_spectrum, dyn_vec_f64(rv))
+    }
+    if name == "type_spectrum" {
+        let .Some(ts) = r.get_view("type_spectrum") else { return .None }
+        let .Some(pv) = ts.get_view("power") else { return .None }
+        return log10_spec_diff(a.type_spectrum_power, dyn_vec_f64(pv))
+    }
+    if name == "tone_range" {
+        let .Some(rv) = r.get_view("tone_range") else { return .None }
+        let v = dyn_vec_f64(rv)
+        if v.len() == 2u64 {
+            return .Some(0.5 * ((a.tone_range[0] - v[0]).abs() + (a.tone_range[1] - v[1]).abs()))
+        }
+        return .None
+    }
+    if name == "type_tone" {
+        let .Some(rv) = r.get_view("type_tone") else { return .None }
+        return mean_abs_diff(a.type_tone, dyn_vec_f64(rv), 0u64)
+    }
+    if name == "picture_tone" {
+        let .Some(rv) = r.get_view("picture_tone") else { return .None }
+        return mean_abs_diff(a.picture_tone, dyn_vec_f64(rv), 0u64)
+    }
+    if name == "chroma" {
+        let .Some(rv) = r.get_view("chroma") else { return .None }
+        return mean_abs_diff(a.chroma, dyn_vec_f64(rv), 12u64)
+    }
+    if name == "edge_width" {
+        let rf = r.get_f64_or("edge_width", -1.0)
+        if rf > 1e-4 && a.edge_width > 1e-4 { return .Some((a.edge_width / rf).ln().abs()) }
+        return .None
+    }
+    if name == "edge_spread" {
+        let rf = r.get_f64_or("edge_spread", -1.0)
+        if rf > 1e-4 && a.edge_spread > 1e-4 { return .Some((a.edge_spread / rf).ln().abs()) }
+        return .None
+    }
+    if name == "lighting" {
+        let rf = r.get_f64_or("lighting", -1.0)
+        if rf >= 0.0 { return .Some((a.lighting - rf).abs()) }
+        return .None
+    }
+    if name == "paper_mottle" {
+        let rf = r.get_f64_or("paper_mottle", -1.0)
+        if rf > 1e-6 && a.paper_mottle > 1e-6 { return .Some((a.paper_mottle / rf).ln().abs()) }
+        return .None
+    }
+    if name == "screen_period" {
+        if a.picture_frac < 0.03 { return .None }
+        let .Some(sc) = r.get_view("screen") else { return .None }
+        let r_res = sc.get_bool_or("resolved", false)
+        let r_per = sc.get_f64_or("period", -1.0)
+        if a.screen.resolved && r_res && r_per > 0.0 {
+            if a.screen.period is .Some(ap) {
+                return .Some((ap / r_per - 1.0).abs())
+            }
+        }
+        return .None
+    }
+    if name == "paper_bands" {
+        let .Some(pb) = r.get_view("paper_bands") else { return .None }
+        let .Some(.Seq(rs)) = pb.get_view("std") else { return .None }
+        let acc = 0.0
+        let cnt: u64 = 0u64
+        let lim = min_u64(a.paper_bands_std.len(), rs.len())
+        for i in 0..lim {
+            if a.paper_bands_std[i] is .Some(av) {
+                if rs[i].as_f64() is .Some(rv) {
+                    if av > 1e-6 && rv > 1e-6 {
+                        acc = acc + (av / rv).ln().abs()
+                        cnt = cnt + 1u64
+                    }
+                }
+            }
+        }
+        if cnt >= 3u64 { return .Some(acc / cnt.to_f64()) }
+        return .None
+    }
+    if name == "paper_specks" {
+        let .Some(pi) = r.get_view("paper_inclusions") else { return .None }
+        let rd = pi.get_f64_or("dark_per_cm2", -1.0)
+        let rl = pi.get_f64_or("light_per_cm2", -1.0)
+        if rd >= 0.0 && rl >= 0.0 {
+            let e1 = ((a.dark_per_cm2 + 0.3) / (rd + 0.3)).ln().abs()
+            let e2 = ((a.light_per_cm2 + 0.3) / (rl + 0.3)).ln().abs()
+            return .Some(0.5 * (e1 + e2))
+        }
+        return .None
+    }
+    if name == "type_core" {
+        let .Some(ti) = r.get_view("type_impression") else { return .None }
+        let rc = ti.get_f64_or("core", -1.0)
+        if rc >= 0.0 {
+            if a.type_core is .Some(ac) { return .Some((ac - rc).abs()) }
+        }
+        return .None
+    }
+    if name == "glyph_scatter" {
+        let .Some(ti) = r.get_view("type_impression") else { return .None }
+        let rg = ti.get_f64_or("glyph_scatter", -1.0)
+        if rg > 1e-5 {
+            if a.glyph_scatter is .Some(ag) {
+                if ag > 1e-5 { return .Some((ag / rg).ln().abs()) }
+            }
+        }
+        return .None
+    }
+    if name == "stroke_width" {
+        let .Some(ti) = r.get_view("type_impression") else { return .None }
+        let rs = ti.get_f64_or("stroke_w_mm", -1.0)
+        if rs > 1e-5 {
+            if a.stroke_w_mm is .Some(asw) {
+                if asw > 1e-5 { return .Some((asw / rs).ln().abs()) }
+            }
+        }
+        return .None
+    }
+    .None
+}
+
+priv fn log10_spec_diff(a: [f64], b: [f64]) -> Option<f64> {
+    let n = min_u64(a.len(), b.len())
+    let acc = 0.0
+    let cnt: u64 = 0u64
+    for i in 0..n {
+        if a[i] > 1e-12 && b[i] > 1e-12 {
+            acc = acc + (a[i].log10() - b[i].log10()).abs()
+            cnt = cnt + 1u64
+        }
+    }
+    if cnt >= 3u64 { .Some(acc / cnt.to_f64()) } else { .None }
+}
+
+priv fn mean_abs_diff(a: [f64], b: [f64], start: u64) -> Option<f64> {
+    let n = min_u64(a.len(), b.len())
+    if n <= start { return .None }
+    let acc = 0.0
+    for i in start..n { acc = acc + (a[i] - b[i]).abs() }
+    .Some(acc / (n - start).to_f64())
+}
+
+pub fn RealismReport.to_dyn(rep: RealismReport) -> DynVal {
+    let m = DynVal.empty_map()
+    m.map_insert("score", .Float(rep.score))
+    m.map_insert("score_raw", .Float(rep.score_raw))
+    m.map_insert("weight_share", .Float(rep.weight_share))
+    m.map_insert("partial", .Bool(rep.partial))
+    m.map_insert("n_refs", .Int(rep.n_refs.to_i64()))
+    let mm = DynVal.empty_map()
+    rep.metrics.for_each { k, v => mm.map_insert(k.clone(), .Float(v)) }
+    m.map_insert("metrics", move mm)
+    let sm = DynVal.empty_map()
+    rep.subscores.for_each { k, v => sm.map_insert(k.clone(), .Float(v)) }
+    m.map_insert("subscores", move sm)
+    let ws: Vec<DynVal> = []
+    for w in rep.warnings { ws.push(.Str(w.clone())) }
+    m.map_insert("warnings", .Seq(ws))
+    m.map_insert("scored", .Bool(rep.scored))
+    m.map_insert("elapsed_ms", .Float(rep.elapsed_ms))
+    m
+}

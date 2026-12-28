@@ -1,0 +1,657 @@
+namespace papel_studio
+
+// ============================================================================
+// Papel Studio 3-Pane Native UI (Blood pkg/ui)
+// ============================================================================
+
+priv const SIDEBAR_W: f32 = 248.0f32
+priv const INSPECTOR_W: f32 = 316.0f32
+priv const HEADER_H: f32 = 48.0f32
+priv const FOOTER_H: f32 = 40.0f32
+priv const SLIDER_W: f32 = 282.0f32
+
+priv struct Palette {
+    page: ui.Color
+    panel: ui.Color
+    stage: ui.Color
+    card_hover: ui.Color
+    card_active: ui.Color
+    chip_bg: ui.Color
+    chip_hover: ui.Color
+    chip_active: ui.Color
+    border: ui.Color
+    accent: ui.Color
+    text: ui.Color
+    muted: ui.Color
+    faint: ui.Color
+    white: ui.Color
+    frame_border: ui.Color
+}
+
+priv fn studio_palette(dark: bool) -> Palette {
+    if dark {
+        Palette {
+            page: ui.Color.from_rgb(0x111113u32, 1.0f32),
+            panel: ui.Color.from_rgb(0x17171au32, 1.0f32),
+            stage: ui.Color.from_rgb(0x0c0c0eu32, 1.0f32),
+            card_hover: ui.Color.from_rgb(0x202024u32, 1.0f32),
+            card_active: ui.Color.from_rgb(0x261d1fu32, 1.0f32),
+            chip_bg: ui.Color.from_rgb(0x222227u32, 1.0f32),
+            chip_hover: ui.Color.from_rgb(0x2c2c33u32, 1.0f32),
+            chip_active: ui.Color.from_rgb(0xdc2626u32, 1.0f32),
+            border: ui.Color.from_rgb(0x27272cu32, 1.0f32),
+            accent: ui.Color.from_rgb(0xdc2626u32, 1.0f32),
+            text: ui.Color.from_rgb(0xf4f4f5u32, 1.0f32),
+            muted: ui.Color.from_rgb(0xa1a1aau32, 1.0f32),
+            faint: ui.Color.from_rgb(0x71717au32, 1.0f32),
+            white: ui.Color.from_rgb(0xffffffu32, 1.0f32),
+            frame_border: ui.Color.from_rgb(0xffffffu32, 0.14f32),
+        }
+    } else {
+        Palette {
+            page: ui.Color.from_rgb(0xf4f4f5u32, 1.0f32),
+            panel: ui.Color.from_rgb(0xffffffu32, 1.0f32),
+            stage: ui.Color.from_rgb(0xe8e8ebu32, 1.0f32),
+            card_hover: ui.Color.from_rgb(0xf4f4f6u32, 1.0f32),
+            card_active: ui.Color.from_rgb(0xfef2f2u32, 1.0f32),
+            chip_bg: ui.Color.from_rgb(0xf4f4f5u32, 1.0f32),
+            chip_hover: ui.Color.from_rgb(0xe4e4e7u32, 1.0f32),
+            chip_active: ui.Color.from_rgb(0xdc2626u32, 1.0f32),
+            border: ui.Color.from_rgb(0xe4e4e7u32, 1.0f32),
+            accent: ui.Color.from_rgb(0xdc2626u32, 1.0f32),
+            text: ui.Color.from_rgb(0x18181bu32, 1.0f32),
+            muted: ui.Color.from_rgb(0x52525bu32, 1.0f32),
+            faint: ui.Color.from_rgb(0x71717au32, 1.0f32),
+            white: ui.Color.from_rgb(0xffffffu32, 1.0f32),
+            frame_border: ui.Color.from_rgb(0x000000u32, 0.14f32),
+        }
+    }
+}
+
+pub fn draw(s: StudioState, mut v: ui.View<Msg>) {
+    let theme = if s.dark_mode { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light }
+    let pal = studio_palette(s.dark_mode)
+
+    // Global keyboard shortcuts
+    v.key(.Char { ch: 115u32 }, ui.Mods { cmd: true }, .SaveRun)
+    v.key(.Char { ch: 115u32 }, ui.Mods { ctrl: true }, .SaveRun)
+    v.key(.Up, ui.Mods {}, .PrevRun)
+    v.key(.Down, ui.Mods {}, .NextRun)
+    v.key(.Char { ch: 108u32 }, ui.Mods {}, .ToggleLoupe)
+    v.key(.Char { ch: 111u32 }, ui.Mods {}, .ToggleOriginal)
+    v.key(.Char { ch: 114u32 }, ui.Mods {}, .RefreshRuns)
+    v.key(.Escape, ui.Mods {}, .EscapeAction)
+
+    let root_st = v.style(ui.Style { bg: .Some(pal.page) })
+    v.row("root", ui.Box { w: .Fill, h: .Fill, style: root_st }, |mut v| {
+        draw_runs_sidebar(s, mut v, pal, theme)
+        ui.kit.divider_v(mut v, "div_left", theme)
+        draw_center_stage(s, mut v, pal, theme)
+        ui.kit.divider_v(mut v, "div_right", theme)
+        draw_inspector_panel(s, mut v, pal, theme)
+    })
+}
+
+// ============================================================================
+// Left Sidebar: Runs Gallery
+// ============================================================================
+
+priv fn draw_runs_sidebar(s: StudioState, mut v: ui.View<Msg>, pal: Palette, theme: ui.tokens.Theme) {
+    let panel_st = v.style(ui.Style { bg: .Some(pal.panel) })
+    v.col("sidebar", ui.Box { w: .Fixed { pt: SIDEBAR_W }, h: .Fill, style: panel_st }, |mut v| {
+        // Header
+        let hdr_st = v.style(ui.Style { pad: ui.Insets.xy(14.0f32, 0.0f32) })
+        v.row("sb_hdr", ui.Box { w: .Fill, h: .Fixed { pt: HEADER_H }, gap: 8.0f32, align: .Center, style: hdr_st }, |mut v| {
+            let title_st = v.style(ui.Style {
+                font: ui.Font.sized(14.0f32, ui.FACE_SEMIBOLD),
+                color: .Some(pal.text),
+            })
+            v.text("brand", "Papel", title_st)
+            ui.kit.badge(mut v, "count", "${s.runs.len()}", .Neutral, theme)
+            v.spacer("sp", .Fill, .Hug)
+            ui.kit.button(mut v, "refresh", "Refresh", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, theme, .RefreshRuns)
+        })
+        ui.kit.divider_h(mut v, "sb_div_top", theme)
+
+        // Body
+        if s.runs.is_empty() {
+            let empty_st = v.style(ui.Style { pad: ui.Insets.all(20.0f32) })
+            v.col("sb_empty", ui.Box { w: .Fill, h: .Fill, gap: 10.0f32, align: .Center, justify: .Center, style: empty_st }, |mut v| {
+                let h_st = v.style(ui.Style { font: ui.Font.sized(13.0f32, ui.FACE_MEDIUM), color: .Some(pal.text) })
+                let sub_st = v.style(ui.Style {
+                    font: ui.Font.aligned(11.5f32, ui.FACE_REGULAR, .Center),
+                    color: .Some(pal.muted),
+                })
+                v.text("empty_h", "No runs yet", h_st)
+                v.text("empty_sub", "Render via papel CLI or create a starter sample.", sub_st)
+                ui.kit.button(mut v, "gen_empty", "Generate Sample", ui.kit.ButtonStyle { kind: .Primary, size: .Md }, theme, .GenerateSample)
+            })
+        } else {
+            let list_st = v.style(ui.Style { pad: ui.Insets.all(10.0f32), clip_children: true })
+            v.scroll("runs_list", ui.Box { w: .Fill, h: .Fill, gap: 6.0f32, style: list_st }, |mut v| {
+                for i in 0..s.runs.len() {
+                    let item = s.runs[i]
+                    let selected = match s.selected_run_id {
+                        .Some(sel) => sel == item.record.run_id
+                        .None => false
+                    }
+                    draw_run_card(item, selected, s.presets, mut v, pal, theme)
+                }
+            })
+        }
+
+        ui.kit.divider_h(mut v, "sb_div_bot", theme)
+
+        // Footer
+        let ftr_st = v.style(ui.Style { pad: ui.Insets.xy(10.0f32, 0.0f32) })
+        v.row("sb_ftr", ui.Box { w: .Fill, h: .Fixed { pt: FOOTER_H }, gap: 6.0f32, align: .Center, style: ftr_st }, |mut v| {
+            ui.kit.button(mut v, "add_sample", "+ Sample", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, theme, .GenerateSample)
+            v.spacer("fsp", .Fill, .Hug)
+            let theme_lbl = if s.dark_mode { "Light" } else { "Dark" }
+            ui.kit.button(mut v, "theme_btn", theme_lbl, ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, theme, .ToggleTheme)
+        })
+    })
+}
+
+priv fn draw_run_card(
+    item: RunItem,
+    selected: bool,
+    presets: [PresetOption],
+    mut v: ui.View<Msg>,
+    pal: Palette,
+    theme: ui.tokens.Theme,
+) {
+    let rid = item.record.run_id.clone()
+    let short_preset = short_preset_label(item.record.preset, presets)
+    let short_id = if item.record.run_id.len() >= 8u64 { item.record.run_id[0..8].clone() } else { item.record.run_id.clone() }
+    let meta = match item.record.tag {
+        .Some(t) => if !t.is_empty() { "${item.timestamp_short} · $t" } else { "${item.timestamp_short} · $short_id" }
+        .None => "${item.timestamp_short} · $short_id"
+    }
+
+    let card_st = if selected {
+        v.style(ui.Style {
+            bg: .Some(pal.card_active),
+            border: .Some(pal.accent),
+            border_w: 1.0f32,
+            radius: 7.0f32,
+            pad: ui.Insets.all(8.0f32),
+        })
+    } else {
+        v.style(ui.Style {
+            bg: .Some(ui.Color.clear()),
+            hover_bg: .Some(pal.card_hover),
+            border: .Some(ui.Color.clear()),
+            border_w: 1.0f32,
+            radius: 7.0f32,
+            pad: ui.Insets.all(8.0f32),
+        })
+    }
+
+    v.row("run_$rid", ui.Box { w: .Fill, h: .Hug, gap: 10.0f32, align: .Center, style: card_st }, |mut v| {
+        // Thumbnail box (44 x 56 pt)
+        let tb_st = v.style(ui.Style {
+            bg: .Some(pal.stage),
+            border: .Some(pal.border),
+            border_w: 0.5f32,
+            radius: 4.0f32,
+            clip_children: true,
+        })
+        v.col("thumb", ui.Box { w: .Fixed { pt: 44.0f32 }, h: .Fixed { pt: 56.0f32 }, align: .Center, justify: .Center, style: tb_st }, |mut v| {
+            if !item.thumb_image.is_none() && item.thumb_w > 0u64 && item.thumb_h > 0u64 {
+                let (fw, fh) = fit_box(item.thumb_w.to_f32(), item.thumb_h.to_f32(), 42.0f32, 54.0f32)
+                v.image("img", ui.Size { w: fw, h: fh }, item.thumb_image)
+            } else {
+                let dash_st = v.style(ui.Style { font: ui.Font.sized(11.0f32, ui.FACE_REGULAR), color: .Some(pal.faint) })
+                v.text("dash", "—", dash_st)
+            }
+        })
+
+        // Info column
+        v.col("info", ui.Box { w: .Fill, h: .Hug, gap: 4.0f32 }, |mut v| {
+            let name_st = v.style(ui.Style { font: ui.Font.sized(12.5f32, ui.FACE_MEDIUM), color: .Some(pal.text) })
+            v.text("name", item.display_name, name_st)
+            ui.kit.badge(mut v, "preset", short_preset, .Neutral, theme)
+            let meta_st = v.style(ui.Style { font: ui.Font.sized(10.5f32, ui.FACE_REGULAR), color: .Some(pal.faint) })
+            v.text("meta", meta, meta_st)
+        })
+    })
+    v.on_click(.SelectRun { run_id: rid })
+}
+
+// ============================================================================
+// Center Stage: Top Bar & Paper Preview Viewport
+// ============================================================================
+
+priv fn draw_center_stage(s: StudioState, mut v: ui.View<Msg>, pal: Palette, theme: ui.tokens.Theme) {
+    let has_sel = s.selected_run_id is .Some(_)
+    let is_dirty = s.is_dirty()
+
+    v.col("stage_col", ui.Box { w: .Fill, h: .Fill }, |mut v| {
+        // Top bar
+        let bar_st = v.style(ui.Style { bg: .Some(pal.panel), pad: ui.Insets.xy(16.0f32, 0.0f32) })
+        v.row("top_bar", ui.Box { w: .Fill, h: .Fixed { pt: HEADER_H }, gap: 10.0f32, align: .Center, style: bar_st }, |mut v| {
+            let title = match s.selected_run() {
+                .Some(r) => r.display_name
+                .None => "Papel Studio"
+            }
+            let title_st = v.style(ui.Style { font: ui.Font.sized(14.0f32, ui.FACE_SEMIBOLD), color: .Some(pal.text) })
+            v.text("run_title", title, title_st)
+
+            if s.params is .Some(p) {
+                ui.kit.badge(mut v, "active_preset", short_preset_label(p.preset_name, s.presets), .Neutral, theme)
+            }
+            if s.has_unsaved_changes() {
+                ui.kit.badge(mut v, "mod_badge", "Modified", .Warn, theme)
+            }
+            if s.show_original {
+                ui.kit.badge(mut v, "orig_badge", "Original", .Warn, theme)
+            } else if s.last_render_ms is .Some(ms) {
+                let ms_st = v.style(ui.Style { font: ui.Font.sized(11.0f32, ui.FACE_MONO), color: .Some(pal.muted) })
+                v.text("ms", "${fmt_fixed(ms, 0u64)} ms", ms_st)
+            }
+
+            v.spacer("bar_sp", .Fill, .Hug)
+
+            // Action toolbar
+            ui.kit.button(
+                mut v,
+                "btn_loupe",
+                "Loupe 1:1",
+                ui.kit.ButtonStyle {
+                    kind: if s.loupe_mode { .Primary } else { .Secondary },
+                    size: .Sm,
+                    disabled: !has_sel,
+                },
+                theme,
+                .ToggleLoupe,
+            )
+            ui.kit.button(
+                mut v,
+                "btn_orig",
+                "Original",
+                ui.kit.ButtonStyle {
+                    kind: if s.show_original { .Primary } else { .Secondary },
+                    size: .Sm,
+                    disabled: !has_sel,
+                },
+                theme,
+                .ToggleOriginal,
+            )
+            ui.kit.button(
+                mut v,
+                "btn_cli",
+                "Copy CLI",
+                ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, disabled: !has_sel },
+                theme,
+                .CopyCli,
+            )
+            ui.kit.button(
+                mut v,
+                "btn_reset",
+                "Reset",
+                ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, disabled: !is_dirty },
+                theme,
+                .ResetParams,
+            )
+            ui.kit.button(
+                mut v,
+                "btn_save",
+                "Save Run",
+                ui.kit.ButtonStyle { kind: .Primary, size: .Sm, disabled: !has_sel },
+                theme,
+                .SaveRun,
+            )
+        })
+
+        ui.kit.divider_h(mut v, "stage_div", theme)
+
+        // Stage viewport
+        let stage_st = v.style(ui.Style { bg: .Some(pal.stage), pad: ui.Insets.all(24.0f32) })
+        v.col("viewport", ui.Box { w: .Fill, h: .Fill, gap: 12.0f32, align: .Center, justify: .Center, style: stage_st }, |mut v| {
+            if !has_sel {
+                let h_st = v.style(ui.Style { font: ui.Font.sized(14.0f32, ui.FACE_MEDIUM), color: .Some(pal.text) })
+                let sub_st = v.style(ui.Style { font: ui.Font.aligned(12.0f32, ui.FACE_REGULAR, .Center), color: .Some(pal.muted) })
+                v.text("no_sel_h", "No run selected", h_st)
+                v.text("no_sel_sub", "Select a run from the gallery or generate a starter sample to start tweaking print parameters.", sub_st)
+                ui.kit.button(mut v, "gen_stage", "Generate Sample", ui.kit.ButtonStyle { kind: .Primary, size: .Md }, theme, .GenerateSample)
+                draw_notice_badge(s, mut v, theme)
+            } else if s.preview_w == 0u64 || s.preview_h == 0u64 || s.preview_image.is_none() {
+                let ph_st = v.style(ui.Style { font: ui.Font.sized(13.0f32, ui.FACE_REGULAR), color: .Some(pal.muted) })
+                v.text("no_prev", "Preview unavailable", ph_st)
+                draw_notice_badge(s, mut v, theme)
+            } else {
+                // Compute aspect-fit dimensions from viewport size minus chrome
+                let vp = v.vp()
+                let avail_w = vp.w - SIDEBAR_W - INSPECTOR_W - 60.0f32
+                let avail_h = vp.h - HEADER_H - 96.0f32
+                let max_w = if avail_w < 180.0f32 { 180.0f32 } else { avail_w }
+                let max_h = if avail_h < 180.0f32 { 180.0f32 } else { avail_h }
+                let pw_f = s.preview_w.to_f32()
+                let ph_f = s.preview_h.to_f32()
+                let (disp_w, disp_h) = if s.loupe_mode {
+                    let lw = if pw_f < max_w { pw_f } else { max_w }
+                    let lh = if ph_f < max_h { ph_f } else { max_h }
+                    fit_box(pw_f, ph_f, lw, lh)
+                } else {
+                    fit_box(pw_f, ph_f, max_w, max_h)
+                }
+
+                let frame_st = v.style(ui.Style {
+                    border: .Some(pal.frame_border),
+                    border_w: 1.0f32,
+                    radius: 2.0f32,
+                    shadow_blur: 28.0f32,
+                    shadow_dy: 10.0f32,
+                    shadow_alpha: if s.dark_mode { 0.55f32 } else { 0.22f32 },
+                    clip_children: true,
+                })
+                v.col("paper_frame", ui.Box { w: .Fixed { pt: disp_w + 2.0f32 }, h: .Fixed { pt: disp_h + 2.0f32 }, align: .Center, justify: .Center, style: frame_st }, |mut v| {
+                    v.image("preview_img", ui.Size { w: disp_w, h: disp_h }, s.preview_image)
+                })
+                v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
+                    if ev.kind is .Start && ev.rect.w > 1.0f32 && ev.rect.h > 1.0f32 {
+                        let nx = (ev.x - ev.rect.x) / ev.rect.w
+                        let ny = (ev.y - ev.rect.y) / ev.rect.h
+                        return Option.Some(Msg.CanvasClick { nx, ny })
+                    }
+                    Option.None
+                })
+
+                // Caption + status/error notice
+                let caption = build_stage_caption(s)
+                v.row("caption_row", ui.Box { w: .Hug, h: .Hug, gap: 8.0f32, align: .Center }, |mut v| {
+                    let cap_st = v.style(ui.Style { font: ui.Font.sized(11.0f32, ui.FACE_REGULAR), color: .Some(pal.faint) })
+                    v.text("cap", caption, cap_st)
+                    draw_notice_badge(s, mut v, theme)
+                })
+            }
+        })
+    })
+}
+
+priv fn draw_notice_badge(s: StudioState, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
+    if s.error_notice is .Some(err) {
+        ui.kit.badge(mut v, "err_badge", err, .Danger, theme)
+    } else if s.status_notice is .Some(ok) {
+        ui.kit.badge(mut v, "ok_badge", ok, .Ok, theme)
+    }
+}
+
+priv fn build_stage_caption(s: StudioState) -> str {
+    let fx = fmt_fixed((s.loupe_focus_x * 100.0f32).to_f64(), 0u64)
+    let fy = fmt_fixed((s.loupe_focus_y * 100.0f32).to_f64(), 0u64)
+    if s.loupe_mode && s.show_original {
+        "1:1 Pixel Loupe (Original) · ${s.preview_w}×${s.preview_h} px · Focus $fx%, $fy% · Click to pan"
+    } else if s.loupe_mode {
+        "1:1 Pixel Loupe · ${s.preview_w}×${s.preview_h} px · Focus $fx%, $fy% · Click to pan"
+    } else if s.show_original {
+        "Original Render · ${s.preview_w}×${s.preview_h} px · Press O to return to live print"
+    } else if s.preview_full_w > 0u64 && s.preview_full_h > 0u64 {
+        "${s.preview_w}×${s.preview_h} preview · Full ${s.preview_full_w}×${s.preview_full_h} px · Click artwork to inspect 1:1"
+    } else {
+        "${s.preview_w}×${s.preview_h} preview · Click artwork to inspect 1:1"
+    }
+}
+
+priv fn fit_box(src_w: f32, src_h: f32, max_w: f32, max_h: f32) -> (f32, f32) {
+    if src_w <= 0.0f32 || src_h <= 0.0f32 { return (max_w, max_h) }
+    let sx = max_w / src_w
+    let sy = max_h / src_h
+    let sc = if sx < sy { sx } else { sy }
+    (src_w * sc, src_h * sc)
+}
+
+// ============================================================================
+// Right Panel: Live Parameter Inspector
+// ============================================================================
+
+priv fn draw_inspector_panel(s: StudioState, mut v: ui.View<Msg>, pal: Palette, theme: ui.tokens.Theme) {
+    let panel_st = v.style(ui.Style { bg: .Some(pal.panel) })
+    v.col("inspector", ui.Box { w: .Fixed { pt: INSPECTOR_W }, h: .Fill, style: panel_st }, |mut v| {
+        // Header
+        let hdr_st = v.style(ui.Style { pad: ui.Insets.xy(14.0f32, 0.0f32) })
+        v.row("ins_hdr", ui.Box { w: .Fill, h: .Fixed { pt: HEADER_H }, gap: 8.0f32, align: .Center, style: hdr_st }, |mut v| {
+            let t_st = v.style(ui.Style { font: ui.Font.sized(14.0f32, ui.FACE_SEMIBOLD), color: .Some(pal.text) })
+            v.text("ctrl_t", "Controls", t_st)
+            v.spacer("isp", .Fill, .Hug)
+            if s.params is .Some(sess) {
+                let badge_lbl = if sess.is_recipe() { "Recipe" } else { sess.process_kind().label() }
+                ui.kit.badge(mut v, "proc_badge", badge_lbl, .Neutral, theme)
+            }
+        })
+        ui.kit.divider_h(mut v, "ins_div", theme)
+
+        match s.params {
+            .None => {
+                let pad_st = v.style(ui.Style { pad: ui.Insets.xy(16.0f32, 20.0f32) })
+                v.col("ins_empty", ui.Box { w: .Fill, h: .Fill, style: pad_st }, |mut v| {
+                    let st = v.style(ui.Style { font: ui.Font.sized(12.0f32, ui.FACE_REGULAR), color: .Some(pal.muted) })
+                    v.text("ins_empty_t", "Select a run to inspect and tweak print parameters.", st)
+                })
+            }
+            .Some(sess) => {
+                draw_inspector_body(sess, s.presets, mut v, pal, theme)
+            }
+        }
+    })
+}
+
+priv fn draw_inspector_body(
+    sess: ParamSession,
+    presets: [PresetOption],
+    mut v: ui.View<Msg>,
+    pal: Palette,
+    theme: ui.tokens.Theme,
+) {
+    let kind = sess.process_kind()
+    let proc_presets: Vec<PresetOption> = []
+    let pub_presets: Vec<PresetOption> = []
+    for p in presets {
+        if p.category == "process" { proc_presets.push(p.clone()) }
+        else { pub_presets.push(p.clone()) }
+    }
+    let active_preset = if sess.is_recipe() { "" } else { sess.preset_name }
+
+    let body_st = v.style(ui.Style { pad: ui.Insets.xy(14.0f32, 12.0f32), clip_children: true })
+    v.scroll("ins_scroll", ui.Box { w: .Fill, h: .Fill, gap: 11.0f32, style: body_st }, |mut v| {
+        // Section 1: Process & Vintage Preset Chips
+        v.col("sec_presets", ui.Box { w: .Fill, h: .Hug, gap: 6.0f32 }, |mut v| {
+            ui.kit.section_heading(mut v, "h_proc", "PROCESS", theme)
+            draw_preset_grid("grid_proc", proc_presets, active_preset, mut v, pal)
+            if !pub_presets.is_empty() {
+                v.spacer("vgap", .Hug, .Fixed { pt: 3.0f32 })
+                ui.kit.section_heading(mut v, "h_vint", "VINTAGE", theme)
+                draw_preset_grid("grid_vint", pub_presets, active_preset, mut v, pal)
+            }
+        })
+
+        ui.kit.divider_h(mut v, "div_1", theme)
+
+        // Section 2: Active Process Sliders (or Recipe Summary + Seed)
+        if sess.active_recipe is .Some(rec) {
+            let n_steps = rec.steps.len() + sess.extra_appended_steps.len()
+            let lbl = if n_steps == 1u64 { "$n_steps step" } else { "$n_steps steps" }
+            v.col("sec_recipe", ui.Box { w: .Fill, h: .Hug, gap: 6.0f32 }, |mut v| {
+                v.row("rec_hdr", ui.Box { w: .Fill, h: .Hug, align: .Center }, |mut v| {
+                    ui.kit.section_heading(mut v, "h_rec", "RECIPE", theme)
+                    v.spacer("rsp", .Fill, .Hug)
+                    let m_st = v.style(ui.Style { font: ui.Font.sized(11.0f32, ui.FACE_MONO), color: .Some(pal.faint) })
+                    v.text("rec_cnt", lbl, m_st)
+                })
+                let cs = core_sliders()
+                draw_slider_row(cs[0u64], sess.get(cs[0u64].id), mut v, pal, theme)
+            })
+            ui.kit.divider_h(mut v, "div_2", theme)
+        } else {
+            let pspecs = process_sliders(kind)
+            if !pspecs.is_empty() {
+                v.col("sec_proc", ui.Box { w: .Fill, h: .Hug, gap: 6.0f32 }, |mut v| {
+                    ui.kit.section_heading(mut v, "h_kind", kind.heading(), theme)
+                    for spec in pspecs {
+                        draw_slider_row(spec, sess.get(spec.id), mut v, pal, theme)
+                    }
+                })
+                ui.kit.divider_h(mut v, "div_2", theme)
+            }
+        }
+
+        // Section 3: Composable Stack Passes
+        draw_stack_passes_section(sess, mut v, pal, theme)
+
+        // Section 4: Paper & Scan (Core Sliders)
+        if !sess.is_recipe() {
+            ui.kit.divider_h(mut v, "div_3", theme)
+            v.col("sec_core", ui.Box { w: .Fill, h: .Hug, gap: 6.0f32 }, |mut v| {
+                ui.kit.section_heading(mut v, "h_core", "PAPER & SCAN", theme)
+                for spec in core_sliders() {
+                    draw_slider_row(spec, sess.get(spec.id), mut v, pal, theme)
+                }
+            })
+        }
+
+        v.spacer("bot_pad", .Hug, .Fixed { pt: 8.0f32 })
+    })
+}
+
+priv fn draw_preset_grid(
+    key: str,
+    presets: [PresetOption],
+    active_name: str,
+    mut v: ui.View<Msg>,
+    pal: Palette,
+) {
+    let tracks: Vec<ui.GridTrack> = [.Fr { n: 1.0f32 }, .Fr { n: 1.0f32 }]
+    v.grid(key, ui.Box { w: .Fill, h: .Hug, gap: 5.0f32 }, tracks.view_of(), |mut v| {
+        for p in presets {
+            let active = p.name == active_name
+            let pname = p.name.clone()
+            let st = if active {
+                v.style(ui.Style {
+                    bg: .Some(pal.chip_active),
+                    radius: 5.0f32,
+                    pad: ui.Insets.xy(8.0f32, 4.0f32),
+                })
+            } else {
+                v.style(ui.Style {
+                    bg: .Some(pal.chip_bg),
+                    hover_bg: .Some(pal.chip_hover),
+                    border: .Some(pal.border),
+                    border_w: 0.5f32,
+                    radius: 5.0f32,
+                    pad: ui.Insets.xy(8.0f32, 4.0f32),
+                })
+            }
+            v.row("chip_$pname", ui.Box { w: .Fill, h: .Fixed { pt: 24.0f32 }, align: .Center, justify: .Center, style: st }, |mut v| {
+                let txt_st = v.style(ui.Style {
+                    font: ui.Font.sized(11.0f32, if active { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }),
+                    color: .Some(if active { pal.white } else { pal.text }),
+                })
+                v.text("lbl", p.short_label, txt_st)
+            })
+            v.on_click(.SelectPreset { name: pname })
+        }
+    })
+}
+
+priv fn draw_stack_passes_section(
+    sess: ParamSession,
+    mut v: ui.View<Msg>,
+    pal: Palette,
+    theme: ui.tokens.Theme,
+) {
+    let enabled_n = sess.stack_passes.enabled_count()
+    v.col("sec_stack", ui.Box { w: .Fill, h: .Hug, gap: 6.0f32 }, |mut v| {
+        v.row("stack_hdr", ui.Box { w: .Fill, h: .Hug, gap: 6.0f32, align: .Center }, |mut v| {
+            ui.kit.section_heading(mut v, "h_stack", "STACK PASSES", theme)
+            v.spacer("ssp", .Fill, .Hug)
+            if enabled_n > 0u64 {
+                let cnt_st = v.style(ui.Style { font: ui.Font.sized(10.5f32, ui.FACE_MONO), color: .Some(pal.muted) })
+                v.text("scnt", "$enabled_n active", cnt_st)
+                let clr_st = v.style(ui.Style {
+                    bg: .Some(ui.Color.clear()),
+                    hover_bg: .Some(pal.chip_hover),
+                    radius: 4.0f32,
+                    pad: ui.Insets.xy(6.0f32, 2.0f32),
+                })
+                v.row("clear_stack", ui.Box { w: .Hug, h: .Hug, align: .Center, style: clr_st }, |mut v| {
+                    let t_st = v.style(ui.Style { font: ui.Font.sized(10.5f32, ui.FACE_MEDIUM), color: .Some(pal.muted) })
+                    v.text("cl", "Clear", t_st)
+                })
+                v.on_click(.ResetStackPasses)
+            }
+        })
+
+        let tracks: Vec<ui.GridTrack> = [.Fr { n: 1.0f32 }, .Fr { n: 1.0f32 }]
+        v.grid("stack_grid", ui.Box { w: .Fill, h: .Hug, gap: 5.0f32 }, tracks.view_of(), |mut v| {
+            for pass in all_stack_passes() {
+                let active = sess.stack_passes.is_enabled(pass)
+                let st = if active {
+                    v.style(ui.Style {
+                        bg: .Some(pal.chip_active),
+                        radius: 5.0f32,
+                        pad: ui.Insets.xy(7.0f32, 4.0f32),
+                    })
+                } else {
+                    v.style(ui.Style {
+                        bg: .Some(pal.chip_bg),
+                        hover_bg: .Some(pal.chip_hover),
+                        border: .Some(pal.border),
+                        border_w: 0.5f32,
+                        radius: 5.0f32,
+                        pad: ui.Insets.xy(7.0f32, 4.0f32),
+                    })
+                }
+                v.row("sp_${pass.key()}", ui.Box { w: .Fill, h: .Fixed { pt: 24.0f32 }, align: .Center, justify: .Center, style: st }, |mut v| {
+                    let txt_st = v.style(ui.Style {
+                        font: ui.Font.sized(11.0f32, if active { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }),
+                        color: .Some(if active { pal.white } else { pal.text }),
+                    })
+                    v.text("lbl", pass.chip_label(), txt_st)
+                })
+                v.on_click(.ToggleStackPass { id: pass })
+            }
+        })
+
+        for pass in all_stack_passes() {
+            if sess.stack_passes.is_enabled(pass) {
+                let spec = pass.slider_spec()
+                draw_slider_row(spec, sess.get(spec.id), mut v, pal, theme)
+            }
+        }
+    })
+}
+
+priv fn draw_slider_row(
+    spec: SliderSpec,
+    value: f32,
+    mut v: ui.View<Msg>,
+    pal: Palette,
+    theme: ui.tokens.Theme,
+) {
+    let formatted = spec.format_value(value)
+    let sid = spec.id
+    v.col("param_${spec.key}", ui.Box { w: .Fill, h: .Hug, gap: 2.0f32 }, |mut v| {
+        v.row("hdr", ui.Box { w: .Fill, h: .Hug, align: .Center }, |mut v| {
+            let lbl_st = v.style(ui.Style { font: ui.Font.sized(11.5f32, ui.FACE_MEDIUM), color: .Some(pal.text) })
+            let val_st = v.style(ui.Style { font: ui.Font.sized(11.0f32, ui.FACE_MONO), color: .Some(pal.muted) })
+            v.text("l", spec.label, lbl_st)
+            v.spacer("sp", .Fill, .Hug)
+            v.text("v", formatted, val_st)
+        })
+        ui.kit.slider(
+            mut v,
+            "sl_${spec.key}",
+            spec.label,
+            value,
+            ui.kit.SliderSpec {
+                min: spec.min,
+                max: spec.max,
+                step: spec.step,
+                width: SLIDER_W,
+            },
+            theme,
+            |next: f32| -> Msg { Msg.SetSlider { id: sid, value: next } },
+        )
+    })
+}

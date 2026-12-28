@@ -1,0 +1,250 @@
+namespace papel
+
+pub const UNMIX_FLOOR: f32 = 0.03f32
+
+pub struct SpotInk {
+    pub name: str
+    pub rgb: [f32; 3]
+}
+
+pub struct SpotUnmixResult {
+    pub artwork: PageArtwork
+    pub ink_coverage: Vec<(str, f64)>
+    pub warnings: Vec<str>
+}
+
+/// Split string on top-level commas, respecting `[]` and quotes.
+pub fn split_top_level_commas(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let b: [u8] = s
+    let depth: i64 = 0i64
+    let in_sq = false
+    let in_dq = false
+    let start: u64 = 0u64
+    for i in 0..b.len() {
+        let c = b[i]
+        if c == 34u8 && !in_sq { in_dq = !in_dq }
+        else if c == 39u8 && !in_dq { in_sq = !in_sq }
+        else if !in_sq && !in_dq {
+            if c == 91u8 || c == 123u8 { depth = depth + 1i64 }
+            else if c == 93u8 || c == 125u8 { depth = depth - 1i64 }
+            else if c == 44u8 && depth == 0i64 {
+                out.push(s[start..i].trim())
+                start = i + 1u64
+            }
+        }
+    }
+    if start < s.len() {
+        out.push(s[start..s.len()].trim())
+    }
+    out
+}
+
+/// Parse `--inks` specification: JSON object `{"K":"#000000","R":[200,50,40]}` or `K=#000,R=#c83228`.
+pub fn parse_inks_spec(raw: str) -> Vec<SpotInk> fails { PapelError } {
+    let s = raw.trim()
+    if s.is_empty() { fail err("empty --inks specification") }
+    let inks: Vec<SpotInk> = []
+    if s.starts_with("{") {
+        let dyn = parse_json_val(s)?
+        match dyn {
+            .Map(m) => {
+                let err_msg: Option<str> = .None
+                m.for_each { k, v =>
+                    if err_msg.is_none() {
+                        match v.as_rgb() {
+                            .Some(rgb) => inks.push(SpotInk { name: k.trim(), rgb })
+                            .None => err_msg = .Some("invalid color for ink '$k'")
+                        }
+                    }
+                }
+                if err_msg is .Some(em) { fail err(move em) }
+            }
+            _ => fail err("--inks JSON must be an object mapping ink names to colors")
+        }
+    } else {
+        for part in split_top_level_commas(s) {
+            if part.is_empty() { continue }
+            let eq = try { part.find("=")? } catch { _ => fail err("invalid --inks entry '$part' (expected NAME=COLOR)") }
+            let name = part[0..eq].trim()
+            let col_s = part[eq + 1u64..part.len()].trim()
+            let rgb = parse_color_spec(col_s)?
+            inks.push(SpotInk { name, rgb })
+        }
+    }
+    if inks.is_empty() { fail err("--inks requires at least one ink") }
+    // Validate unique names, non-white, <= 4 non-K inks
+    let seen = Set.new<str>()
+    let has_k = false
+    let non_k: u64 = 0u64
+    for ink in inks {
+        if ink.name.is_empty() { fail err("ink name cannot be empty") }
+        let l1_white = (1.0f32 - ink.rgb[0]).abs() + (1.0f32 - ink.rgb[1]).abs() + (1.0f32 - ink.rgb[2]).abs()
+        if l1_white < 1e-6f32 { fail err("ink '${ink.name}' cannot be pure white") }
+        let low = ascii_lower(ink.name)
+        if low == "k" {
+            if has_k { fail err("duplicate K ink") }
+            has_k = true
+        } else {
+            non_k = non_k + 1u64
+        }
+        if !seen.insert(low) { fail err("duplicate ink name '${ink.name}'") }
+    }
+    if non_k > 4u64 { fail err("--inks supports at most 4 non-K spot inks, got $non_k") }
+    inks
+}
+
+/// Exact Moore-Penrose pseudoinverse A^+ (n x 3) of 3 x n absorption matrix A via One-Sided Jacobi SVD.
+pub fn compute_pinv_3xn(a_cols: [[f64; 3]]) -> Vec<[f64; 3]> {
+    let n = a_cols.len()
+    if n == 0u64 { return [] }
+    // B = A^T is n x 3; columns of B are b0, b1, b2 (length n)
+    let b: Vec<Vec<f64>> = [Vec.filled<f64>(n, 0.0), Vec.filled<f64>(n, 0.0), Vec.filled<f64>(n, 0.0)]
+    for j in 0..n {
+        b[0][j] = a_cols[j][0]
+        b[1][j] = a_cols[j][1]
+        b[2][j] = a_cols[j][2]
+    }
+    // Right orthogonal matrix V (3 x 3), starts as identity
+    let v: [[f64; 3]; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+    let pairs: [(u64, u64); 3] = [(0u64, 1u64), (0u64, 2u64), (1u64, 2u64)]
+
+    for _ in 0..40u64 {
+        for pair in pairs {
+            let p = pair.0
+            let q = pair.1
+            let app = 0.0
+            let aqq = 0.0
+            let apq = 0.0
+            for i in 0..n {
+                app = app + b[p][i] * b[p][i]
+                aqq = aqq + b[q][i] * b[q][i]
+                apq = apq + b[p][i] * b[q][i]
+            }
+            if apq.abs() <= 1e-15 * (app * aqq).sqrt() { continue }
+            let tau = (aqq - app) / (2.0 * apq)
+            let t = if tau >= 0.0 {
+                1.0 / (tau + (1.0 + tau * tau).sqrt())
+            } else {
+                -1.0 / (-tau + (1.0 + tau * tau).sqrt())
+            }
+            let c = 1.0 / (1.0 + t * t).sqrt()
+            let s = t * c
+            for i in 0..n {
+                let bp = b[p][i]
+                let bq = b[q][i]
+                b[p][i] = c * bp - s * bq
+                b[q][i] = s * bp + c * bq
+            }
+            for r in 0..3u64 {
+                let vp = v[r][p]
+                let vq = v[r][q]
+                v[r][p] = c * vp - s * vq
+                v[r][q] = s * vp + c * vq
+            }
+        }
+    }
+
+    let sigma: [f64; 3] = [0.0, 0.0, 0.0]
+    let smax = 0.0
+    for k in 0..3u64 {
+        let acc = 0.0
+        for i in 0..n { acc = acc + b[k][i] * b[k][i] }
+        sigma[k] = acc.sqrt()
+        if sigma[k] > smax { smax = sigma[k] }
+    }
+    let tol = 1e-6 * smax
+    // A^+ = B^+_T = U * Sigma^+ * V^T where U[:,k] = B[:,k] / sigma[k]
+    // So A^+[j][r] = sum_k (B[k][j] / sigma[k]^2) * V[r][k]
+    let pinv: Vec<[f64; 3]> = []
+    for j in 0..n {
+        let row: [f64; 3] = [0.0, 0.0, 0.0]
+        for r in 0..3u64 {
+            let acc = 0.0
+            for k in 0..3u64 {
+                if sigma[k] > tol {
+                    acc = acc + (b[k][j] / (sigma[k] * sigma[k])) * v[r][k]
+                }
+            }
+            row[r] = acc
+        }
+        pinv.push(row)
+    }
+    pinv
+}
+
+/// Unmix flat spot-color RGB artwork into K + up to 4 spot plates (S, Y, M, C).
+pub fn unmix_artwork_rgb(rgb: RgbImg, alpha: GrayImg, inks: [SpotInk], dpi: f32) -> SpotUnmixResult {
+    let w = rgb.w
+    let h = rgb.h
+    let n_pix = w * h
+    let n_inks = inks.len()
+
+    let a_cols: Vec<[f64; 3]> = []
+    for ink in inks {
+        a_cols.push([
+            (1.0f32 - ink.rgb[0]).to_f64(),
+            (1.0f32 - ink.rgb[1]).to_f64(),
+            (1.0f32 - ink.rgb[2]).to_f64(),
+        ])
+    }
+    let pinv = compute_pinv_3xn(a_cols)
+
+    let plates: Vec<GrayImg> = []
+    for _ in 0..n_inks { plates.push(GrayImg.zeros(w, h)) }
+    let cov_counts = Vec.filled<u64>(n_inks, 0u64)
+
+    for i in 0..n_pix {
+        let a = alpha.data[i]
+        let j = i * 3u64
+        let cr = rgb.data[j] * a + (1.0f32 - a)
+        let cg = rgb.data[j + 1u64] * a + (1.0f32 - a)
+        let cb = rgb.data[j + 2u64] * a + (1.0f32 - a)
+        let dr = (1.0f32 - cr).to_f64()
+        let dg = (1.0f32 - cg).to_f64()
+        let db = (1.0f32 - cb).to_f64()
+        for k in 0..n_inks {
+            let p = pinv[k]
+            let v = clamp_f64(dr * p[0] + dg * p[1] + db * p[2], 0.0, 1.0).to_f32()
+            if v >= UNMIX_FLOOR {
+                plates[k].data[i] = v
+                cov_counts[k] = cov_counts[k] + 1u64
+            }
+        }
+    }
+
+    let art = PageArtwork.empty(w, h, dpi, "spot-unmix")
+    let spot_slots = ["S", "Y", "M", "C"]
+    let slot_idx: u64 = 0u64
+    let ink_coverage: Vec<(str, f64)> = []
+    let warnings: Vec<str> = []
+
+    for k in 0..n_inks {
+        let frac = cov_counts[k].to_f64() / max_u64(n_pix, 1u64).to_f64()
+        ink_coverage.push((inks[k].name.clone(), frac))
+        if frac < 0.0005 {
+            warnings.push("ink '${inks[k].name}' covers less than 0.05% of pixels")
+        }
+        if ascii_lower(inks[k].name) == "k" {
+            art.line.insert("K", plates[k].clone())
+        } else if slot_idx < 4u64 {
+            let slot = spot_slots[slot_idx]
+            slot_idx = slot_idx + 1u64
+            art.spot.insert(slot.clone(), plates[k].clone())
+            art.spot_colors.insert(slot.clone(), inks[k].rgb)
+        }
+    }
+
+    SpotUnmixResult { artwork: art, ink_coverage, warnings }
+}
+
+test "spot ink parsing and Jacobi SVD unmixing" {
+    let inks = parse_inks_spec("K=#000000,R=#c83228")?
+    assert inks.len() == 2u64
+    let img = RgbImg.filled(16u64, 16u64, [200.0f32 / 255.0f32, 50.0f32 / 255.0f32, 40.0f32 / 255.0f32])
+    let alpha = GrayImg.filled(16u64, 16u64, 1.0f32)
+    let res = unmix_artwork_rgb(img, alpha, inks, 300.0f32)
+    assert res.artwork.spot.contains("S")
+    let s_plate = res.artwork.spot.get("S") ?? GrayImg.zeros(1u64, 1u64)
+    assert s_plate.mean_f64() > 0.95
+}

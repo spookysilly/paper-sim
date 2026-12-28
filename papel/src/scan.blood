@@ -1,0 +1,326 @@
+namespace papel
+
+/// Stage 5: Flatbed scanner optics, lighting, relief shading, geometric skew/curl,
+/// blur/sharpen, post-optics paper texture, sRGB LUT + levels, sensor noise, and JPEG.
+@overflow(wrap)
+pub fn scan_stage(
+    sheet_lin: RgbImg,
+    relief: Option<GrayImg>,
+    post_tex: Option<RgbImg>,
+    p: ScanParams,
+    ppmm: f32,
+    scale: f32,
+    seed: i64,
+    block: bool,
+) -> RgbImg needs { std.tasks.Tasks } fails { PapelError } {
+    let w = sheet_lin.w
+    let h = sheet_lin.h
+    let n = w * h
+    let rng = rng_for(seed, "scan")
+    let img = sheet_lin.clone()
+
+    // 1. Page-level lighting, gutter, blotch, banding, edge shade & paper relief shading
+    if !block {
+        let light = GrayImg.filled(w, h, 1.0f32)
+        let inv_w = 1.0f32 / max_f32(w.to_f32(), 1.0f32)
+        let inv_h = 1.0f32 / max_f32(h.to_f32(), 1.0f32)
+
+        if p.lighting_falloff > 1e-4f32 {
+            let ang = p.lighting_angle_deg * PI_F32 / 180.0f32
+            let lx = ang.cos()
+            let ly = ang.sin()
+            let lf = p.lighting_falloff
+            let chunk_rows = max_u64(1u64, min_u64(32u64, (h + 15u64) / 16u64))
+            std.tasks.par_for_chunks_mut(mut light.data, chunk_rows * w) { ci, mut chunk =>
+                let rows = chunk.len() / w
+                let y0 = ci * chunk_rows
+                for r in 0..rows {
+                    let y = y0 + r
+                    let ny = y.to_f32() * inv_h - 0.5f32
+                    let ny2 = ny * ny
+                    let drow = r * w
+                    for x in 0..w {
+                        let nx = x.to_f32() * inv_w - 0.5f32
+                        let proj = max_f32(nx * lx + ny * ly + 0.5f32, 0.0f32)
+                        let dir_f = 1.0f32 - lf * proj * proj.sqrt()
+                        let vig = 1.0f32 - 0.6f32 * lf * (nx * nx + ny2)
+                        chunk[drow + x] = chunk[drow + x] * dir_f * vig
+                    }
+                }
+            }
+        }
+
+        if (p.gutter == "left" || p.gutter == "right") && p.gutter_depth > 1e-4f32 {
+            let inv_g = 1.0f32 / max_f32(p.gutter_mm / 3.0f32, 0.5f32)
+            let inv_ppmm = 1.0f32 / max_f32(ppmm, 0.1f32)
+            let is_left = p.gutter == "left"
+            for y in 0..h {
+                let row = y * w
+                for x in 0..w {
+                    let d_mm = (if is_left { x } else { w - 1u64 - x }).to_f32() * inv_ppmm
+                    light.data[row + x] = light.data[row + x] * (1.0f32 - p.gutter_depth * (-d_mm * inv_g).exp())
+                }
+            }
+        }
+
+        if p.light_blotch > 1e-4f32 {
+            let bn = smooth_noise(h, w, max_f32(25.0f32 * ppmm, 3.0f32), 1.0f32, 1.0f32, mut rng)
+            for i in 0..n {
+                let v = bn.data[i] * p.light_blotch
+                light.data[i] = light.data[i] * (1.0f32 + 0.3f32 * v)
+                let j = i * 3u64
+                img.data[j] = img.data[j] * (1.0f32 + 0.18f32 * v)
+                img.data[j + 1u64] = img.data[j + 1u64] * (1.0f32 + 0.03f32 * v)
+                img.data[j + 2u64] = img.data[j + 2u64] * (1.0f32 - 0.21f32 * v)
+            }
+        }
+
+        if p.banding > 1e-4f32 {
+            let b_raw = Vec.with_capacity<f32>(h)
+            for _ in 0..h { b_raw.push(rng.normal_f32()) }
+            let bk = gaussian_kernel_1d(max_f32(4.0f32 * ppmm, 1.0f32))
+            let rad = bk.len() / 2u64
+            for y in 0..h {
+                let acc = 0.0f32
+                for k in 0..bk.len() {
+                    acc = acc + b_raw[reflect_index(y.to_i64() + k.to_i64() - rad.to_i64(), h)] * bk[k]
+                }
+                let band = if acc.abs() > 0.8f32 { (acc.abs() - 0.8f32) * acc.signum() * p.banding } else { 0.0f32 }
+                if band.abs() > 1e-5f32 {
+                    let row = y * w
+                    for x in 0..w { light.data[row + x] = light.data[row + x] * (1.0f32 + band) }
+                }
+            }
+        }
+
+        if p.edge_shade > 1e-4f32 {
+            let side = rng.below(4u64)
+            let esn = smooth_noise(h, w, max_f32(25.0f32 * ppmm, 3.0f32), 1.0f32, 1.0f32, mut rng)
+            let inv_mm = 1.0f32 / max_f32(p.edge_shade_mm, 0.5f32)
+            let inv_ppmm = 1.0f32 / max_f32(ppmm, 0.1f32)
+            let es_amt = p.edge_shade
+            let esnv: [f32] = esn.data.view_of()
+            let chunk_rows = max_u64(1u64, min_u64(32u64, (h + 15u64) / 16u64))
+            std.tasks.par_for_chunks_mut(mut light.data, chunk_rows * w) { ci, mut chunk =>
+                let rows = chunk.len() / w
+                let y0 = ci * chunk_rows
+                for r in 0..rows {
+                    let y = y0 + r
+                    let srow = y * w
+                    let drow = r * w
+                    for x in 0..w {
+                        let d_px: u64 = if side == 0u64 { x }
+                            else if side == 1u64 { w - 1u64 - x }
+                            else if side == 2u64 { y }
+                            else { h - 1u64 - y }
+                        let d_mm = max_f32(d_px.to_f32() * inv_ppmm + esnv[srow + x] * 2.0f32, 0.0f32)
+                        chunk[drow + x] = chunk[drow + x] * (1.0f32 - es_amt * (-d_mm * inv_mm).exp())
+                    }
+                }
+            }
+        }
+
+        if relief is .Some(rel) {
+            if rel.any_nonzero() {
+                let rb = gaussian_filter_gray(rel, max_f32(0.5f32 * ppmm, 0.6f32), .Reflect)
+                let (gy, gx) = gradient_gray(rb)
+                let rbv: [f32] = rb.data.view_of()
+                let gxv: [f32] = gx.data.view_of()
+                let gyv: [f32] = gy.data.view_of()
+                let rchunk = max_u64(8192u64, (n / 16u64) + 1u64)
+                std.tasks.par_for_chunks_mut(mut light.data, rchunk) { ci, mut chunk =>
+                    let base = ci * rchunk
+                    for k in 0..chunk.len() {
+                        let i = base + k
+                        let shade = clamp_f32((0.7f32 * gxv[i] - 0.7f32 * gyv[i]) * 2.0f32 * ppmm, -0.25f32, 0.25f32) - 0.05f32 * rbv[i]
+                        chunk[k] = chunk[k] * clamp_f32(1.0f32 + shade, 0.65f32, 1.35f32)
+                    }
+                }
+            }
+        }
+
+        let lv: [f32] = light.data.view_of()
+        let pchunk = max_u64(4096u64, (n / 16u64) + 1u64)
+        std.tasks.par_for_chunks_mut(mut img.data, pchunk * 3u64) { ci, mut chunk =>
+            let base_px = ci * pchunk
+            let np = chunk.len() / 3u64
+            for k in 0..np {
+                let l = clamp_f32(lv[base_px + k], 0.15f32, 1.35f32)
+                let j = k * 3u64
+                chunk[j] = chunk[j] * l
+                chunk[j + 1u64] = chunk[j + 1u64] * l
+                chunk[j + 2u64] = chunk[j + 2u64] * l
+            }
+        }
+
+        // Geometric skew & gutter curl warp (parallel)
+        let has_skew = p.skew_deg.abs() > 1e-3f32
+        let has_curl = (p.gutter == "left" || p.gutter == "right") && p.curl_mm > 1e-3f32
+        if has_skew || has_curl {
+            let rad = p.skew_deg * PI_F32 / 180.0f32
+            let cs = rad.cos()
+            let sn = rad.sin()
+            let cx = w.to_f32() * 0.5f32
+            let cy = h.to_f32() * 0.5f32
+            let oob = srgb_to_linear_rgb([0.93f32, 0.93f32, 0.92f32])
+            let warped_data = Vec.filled<f32>(n * 3u64, 0.0f32)
+            let is_left = p.gutter == "left"
+            let inv_g = 1.0f32 / max_f32(p.gutter_mm / 2.5f32, 0.5f32)
+            let inv_ppmm = 1.0f32 / max_f32(ppmm, 0.1f32)
+            let curl_px = p.curl_mm * ppmm
+            let chunk_rows = max_u64(1u64, min_u64(32u64, (h + 15u64) / 16u64))
+            std.tasks.par_for_chunks_mut(mut warped_data, chunk_rows * w * 3u64) { ci, mut chunk =>
+                let rows = chunk.len() / (w * 3u64)
+                let y0 = ci * chunk_rows
+                for r in 0..rows {
+                    let y = y0 + r
+                    let dy = y.to_f32() - cy
+                    let drow = r * w * 3u64
+                    for x in 0..w {
+                        let dx = x.to_f32() - cx
+                        let sx = cx + dx * cs + dy * sn
+                        let sy = cy - dx * sn + dy * cs
+                        if has_curl {
+                            let d_mm = (if is_left { x } else { w - 1u64 - x }).to_f32() * inv_ppmm
+                            let shift_px = curl_px * (-d_mm * inv_g).exp()
+                            sx = if is_left { sx + shift_px } else { sx - shift_px }
+                        }
+                        let rgb = sample_bilinear_rgb(img, sx, sy, oob)
+                        let j = drow + x * 3u64
+                        chunk[j] = rgb[0]
+                        chunk[j + 1u64] = rgb[1]
+                        chunk[j + 2u64] = rgb[2]
+                    }
+                }
+            }
+            img = RgbImg { w, h, data: warped_data }
+        }
+    }
+
+    // 2. Optics blur (with optional focus variation)
+    let sb = p.blur_um * ppmm * 1e-3f32
+    if sb > 0.15f32 {
+        if !block && p.focus_variation > 1e-4f32 {
+            let s_lo = max_f32(sb * (1.0f32 - 0.45f32 * p.focus_variation), 0.15f32)
+            let s_hi = sb * (1.0f32 + 0.9f32 * p.focus_variation)
+            let b_lo = gaussian_filter_rgb(img, s_lo, .Reflect)
+            let b_hi = gaussian_filter_rgb(img, s_hi, .Reflect)
+            let fm = smooth_noise(h, w, max_f32(45.0f32 * ppmm, 4.0f32), 1.0f32, 1.0f32, mut rng)
+            for i in 0..n {
+                let t = clamp_f32(0.5f32 + 0.35f32 * fm.data[i], 0.0f32, 1.0f32)
+                let j = i * 3u64
+                img.data[j] = lerp_f32(b_lo.data[j], b_hi.data[j], t)
+                img.data[j + 1u64] = lerp_f32(b_lo.data[j + 1u64], b_hi.data[j + 1u64], t)
+                img.data[j + 2u64] = lerp_f32(b_lo.data[j + 2u64], b_hi.data[j + 2u64], t)
+            }
+        } else {
+            img = gaussian_filter_rgb(img, sb, .Reflect)
+        }
+    }
+
+    // 3. Unsharp mask sharpen (parallel)
+    if p.sharpen > 1e-4f32 {
+        let sr = max_f32(p.sharpen_um * ppmm * 1e-3f32, 0.5f32)
+        let bl = gaussian_filter_rgb(img, sr, .Reflect)
+        let blv: [f32] = bl.data.view_of()
+        let sh = p.sharpen
+        let echunk = max_u64(16384u64, (img.data.len() / 16u64) + 1u64)
+        std.tasks.par_for_chunks_mut(mut img.data, echunk) { ci, mut chunk =>
+            let base = ci * echunk
+            for k in 0..chunk.len() {
+                let v = chunk[k]
+                chunk[k] = clamp_f32(v + sh * (v - blv[base + k]), 0.0f32, 1.2f32)
+            }
+        }
+    }
+
+    // 4-8. Fused parallel pass: white balance + post-optics texture + linear->sRGB LUT + levels + sensor noise + grey + clamp
+    let wb = p.white_balance
+    let has_wb = (wb[0] - 1.0f32).abs() > 1e-4f32 || (wb[1] - 1.0f32).abs() > 1e-4f32 || (wb[2] - 1.0f32).abs() > 1e-4f32
+    let lut = LinearToSrgbLut.new()
+    let bl = p.black_level
+    let span = p.white_level - bl
+    let eff_noise = p.noise * clamp_f32(scale, 0.05f32, 1.0f32)
+    let ln_opt: Option<GrayImg> = if eff_noise > 1e-5f32 {
+        .Some(smooth_noise(h, w, max_f32(p.noise_px * 0.6f32, 0.25f32), 1.0f32, 1.0f32, mut rng))
+    } else { .None }
+    let has_chroma = eff_noise > 1e-5f32 && !p.grey && p.chroma_noise > 1e-4f32
+    let cr_opt: Option<GrayImg> = if has_chroma {
+        .Some(smooth_noise(h, w, max_f32(p.noise_px * 0.8f32, 0.35f32), 1.0f32, 1.0f32, mut rng))
+    } else { .None }
+    let cg_opt: Option<GrayImg> = if has_chroma {
+        .Some(smooth_noise(h, w, max_f32(p.noise_px * 0.8f32, 0.35f32), 1.0f32, 1.0f32, mut rng))
+    } else { .None }
+    let cb_opt: Option<GrayImg> = if has_chroma {
+        .Some(smooth_noise(h, w, max_f32(p.noise_px * 0.8f32, 0.35f32), 1.0f32, 1.0f32, mut rng))
+    } else { .None }
+    let ca = eff_noise * p.chroma_noise
+    let is_grey = p.grey
+
+    let pchunk2 = max_u64(4096u64, (n / 16u64) + 1u64)
+    std.tasks.par_for_chunks_mut(mut img.data, pchunk2 * 3u64) { ci, mut chunk =>
+        let base_px = ci * pchunk2
+        let np = chunk.len() / 3u64
+        for k in 0..np {
+            let i = base_px + k
+            let j = k * 3u64
+            let r = chunk[j]
+            let g = chunk[j + 1u64]
+            let b = chunk[j + 2u64]
+            if has_wb {
+                r = r * wb[0]
+                g = g * wb[1]
+                b = b * wb[2]
+            }
+            if post_tex is .Some(tex) {
+                if tex.w == w && tex.h == h {
+                    let tj = i * 3u64
+                    r = r * (1.0f32 + tex.data[tj])
+                    g = g * (1.0f32 + tex.data[tj + 1u64])
+                    b = b * (1.0f32 + tex.data[tj + 2u64])
+                }
+            }
+            r = bl + span * lut.lookup(r)
+            g = bl + span * lut.lookup(g)
+            b = bl + span * lut.lookup(b)
+            if ln_opt is .Some(ln) {
+                let dn = ln.data[i] * eff_noise
+                r = r + dn
+                g = g + dn
+                b = b + dn
+            }
+            if has_chroma {
+                if cr_opt is .Some(cr) {
+                    if cg_opt is .Some(cg) {
+                        if cb_opt is .Some(cb) {
+                            let vr = cr.data[i]
+                            let vg = cg.data[i]
+                            let vb = cb.data[i]
+                            let m = (vr + vg + vb) * (1.0f32 / 3.0f32)
+                            r = r + (vr - m) * ca
+                            g = g + (vg - m) * ca
+                            b = b + (vb - m) * ca
+                        }
+                    }
+                }
+            }
+            if is_grey {
+                let y = clamp_f32(luminance_rgb(r, g, b), 0.0f32, 1.0f32)
+                chunk[j] = y
+                chunk[j + 1u64] = y
+                chunk[j + 2u64] = y
+            } else {
+                chunk[j] = clamp_f32(r, 0.0f32, 1.0f32)
+                chunk[j + 1u64] = clamp_f32(g, 0.0f32, 1.0f32)
+                chunk[j + 2u64] = clamp_f32(b, 0.0f32, 1.0f32)
+            }
+        }
+    }
+
+    // 9. Optional scanner JPEG compression artifact roundtrip
+    if p.jpeg_quality > 0u8 && p.jpeg_quality < 100u8 {
+        img = jpeg_roundtrip(img, p.jpeg_quality)?
+    }
+
+    img
+}

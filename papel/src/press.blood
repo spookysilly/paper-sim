@@ -1,0 +1,405 @@
+namespace papel
+
+pub const MIN_SCREEN_PERIOD_PX: f32 = 1.0f32
+pub const FINE_SCREEN_PERIOD_PX: f32 = 2.5f32
+
+@inline
+pub fn dot_gain_curve(c: f32, gain: f32) -> f32 {
+    clamp_f32(c + 4.0f32 * gain * c * (1.0f32 - c), 0.0f32, 1.0f32)
+}
+
+/// Exact inverse quadratic for Murray-Davies dot gain compensation.
+@inline
+pub fn compensate_gain(c: f32, gain: f32, amount: f32) -> f32 {
+    let g = gain * amount
+    if g.abs() <= 1e-6f32 { return clamp_f32(c, 0.0f32, 1.0f32) }
+    let cc = clamp_f32(c, 0.0f32, 1.0f32)
+    let b = 1.0f32 + 4.0f32 * g
+    let disc = max_f32(b * b - 16.0f32 * g * cc, 0.0f32)
+    clamp_f32((b - disc.sqrt()) / (8.0f32 * g), 0.0f32, 1.0f32)
+}
+
+@inline
+priv fn raw_spot_fast(u: f32, v: f32, shape_id: u64, cos_lut: CosLut) -> f32 {
+    if shape_id == 0u64 {
+        // round
+        0.5f32 - 0.25f32 * (cos_lut.cos_turns(u) + cos_lut.cos_turns(v))
+    } else if shape_id == 1u64 {
+        // elliptical
+        0.5f32 - 0.5f32 * (0.62f32 * cos_lut.cos_turns(u) + 0.38f32 * cos_lut.cos_turns(v))
+    } else if shape_id == 2u64 {
+        // square
+        let fu = ((u + 0.5f32) - (u + 0.5f32).floor() - 0.5f32).abs()
+        let fv = ((v + 0.5f32) - (v + 0.5f32).floor() - 0.5f32).abs()
+        2.0f32 * max_f32(fu, fv)
+    } else {
+        // line
+        0.5f32 - 0.5f32 * cos_lut.cos_turns(u)
+    }
+}
+
+priv fn shape_to_id(shape: str) -> u64 {
+    let s = ascii_lower(shape)
+    if s == "elliptical" || s == "ellipse" { 1u64 }
+    else if s == "square" || s == "diamond" { 2u64 }
+    else if s == "line" || s == "lines" { 3u64 }
+    else { 0u64 }
+}
+
+/// Build 1024-entry inverse CDF table mapping desired printed dot area c -> spot threshold.
+priv fn build_spot_cdf(shape_id: u64, cos_lut: CosLut) -> Vec<f32> {
+    let g: u64 = 128u64
+    let vals = Vec.with_capacity<f32>(g * g)
+    let inv = 1.0f32 / g.to_f32()
+    for iy in 0..g {
+        let v = (iy.to_f32() + 0.5f32) * inv
+        for ix in 0..g {
+            let u = (ix.to_f32() + 0.5f32) * inv
+            vals.push(raw_spot_fast(u, v, shape_id, cos_lut))
+        }
+    }
+    vals.sort_by { (a: f32, b: f32) -> std.Ordering =>
+        if a < b { std.Ordering.Less }
+        else if a > b { std.Ordering.Greater }
+        else { std.Ordering.Equal }
+    }
+    let out = Vec.with_capacity<f32>(1025u64)
+    let last = vals.len() - 1u64
+    for i in 0..=1024u64 {
+        let idx = (i * last) / 1024u64
+        out.push(vals[idx])
+    }
+    out
+}
+
+@inline
+priv fn area_to_threshold(cdf: [f32], c: f32) -> f32 {
+    let f = clamp_f32(c, 0.0f32, 1.0f32) * 1024.0f32
+    let i = f.floor().to_u64()
+    if i >= 1024u64 { return cdf[1024] }
+    let t = f - i.to_f32()
+    cdf[i] + (cdf[i + 1u64] - cdf[i]) * t
+}
+
+/// Apply dot noise, highlight min_dot dropout, and shadow plugging.
+pub fn shape_dots(
+    cov: GrayImg,
+    period_px: f32,
+    min_dot: f32,
+    shadow_plug: f32,
+    dot_noise: f32,
+    mut rng: Prng,
+) -> GrayImg needs { std.tasks.Tasks } {
+    let out = cov.clone()
+    let n = out.w * out.h
+    if dot_noise > 1e-4f32 {
+        let n1 = smooth_noise(out.h, out.w, max_f32(0.45f32 * period_px, 0.6f32), 1.0f32, 1.0f32, mut rng)
+        let n2 = smooth_noise(out.h, out.w, max_f32(3.0f32 * period_px, 1.5f32), 1.0f32, 1.0f32, mut rng)
+        for i in 0..n {
+            let c = out.data[i]
+            if c > 0.0f32 && c < 1.0f32 {
+                let d = clamp_f32(0.65f32 * n1.data[i] + 0.35f32 * n2.data[i], -2.0f32, 2.0f32)
+                out.data[i] = clamp_f32(c + dot_noise * d * (c * (1.0f32 - c)).sqrt(), 0.0f32, 1.0f32)
+            }
+        }
+    }
+    if min_dot > 1e-4f32 || shadow_plug > 1e-4f32 {
+        for i in 0..n {
+            let c = out.data[i]
+            if min_dot > 1e-4f32 && c < min_dot {
+                let t = smoothstep_f32(0.45f32 * min_dot, min_dot, c)
+                c = c * t
+            }
+            if shadow_plug > 1e-4f32 && c > 1.0f32 - shadow_plug {
+                let t = smoothstep_f32(1.0f32 - shadow_plug, 1.0f32 - 0.35f32 * shadow_plug, c)
+                c = lerp_f32(c, 1.0f32, t)
+            }
+            out.data[i] = c
+        }
+    }
+    out
+}
+
+/// AM or FM halftone screening of continuous coverage plate.
+pub fn screen_plate(
+    cov: GrayImg,
+    screening: str,
+    lpi: f32,
+    angle_deg: f32,
+    dot_shape: str,
+    dpi: f32,
+    ppmm: f32,
+    fm_dot_um: f32,
+    dot_roughness_um: f32,
+    min_dot: f32,
+    shadow_plug: f32,
+    dot_noise: f32,
+    grid_drift: f32,
+    scan_alias: f32,
+    seed: i64,
+    ink_name: str,
+) -> GrayImg needs { std.tasks.Tasks } {
+    if !cov.any_nonzero() { return GrayImg.zeros(cov.w, cov.h) }
+    let rng = rng_for(seed, "screen:$ink_name")
+    if ascii_lower(screening) == "fm" {
+        return fm_screen(cov, fm_dot_um, ppmm, min_dot, shadow_plug, mut rng)
+    }
+    let period_px = max_f32(dpi / max_f32(lpi, 1.0f32), MIN_SCREEN_PERIOD_PX)
+    let shaped = shape_dots(cov, period_px, min_dot, shadow_plug, dot_noise, mut rng)
+    let w = shaped.w
+    let h = shaped.h
+
+    let cos_lut = CosLut.new()
+    let sid = shape_to_id(dot_shape)
+    let cdf = build_spot_cdf(sid, cos_lut)
+
+    let rough_px = dot_roughness_um * ppmm * 1e-3f32
+    let rough_n: Option<GrayImg> = if rough_px > 1e-3f32 {
+        .Some(smooth_noise(h, w, max_f32(0.18f32 * period_px, 0.6f32), 1.0f32, 1.0f32, mut rng))
+    } else {
+        .None
+    }
+    let drift_x: Option<GrayImg> = if grid_drift > 1e-4f32 {
+        .Some(smooth_noise(h, w, max_f32(25.0f32 * period_px, 6.0f32), 1.0f32, 1.0f32, mut rng))
+    } else {
+        .None
+    }
+    let drift_y: Option<GrayImg> = if grid_drift > 1e-4f32 {
+        .Some(smooth_noise(h, w, max_f32(25.0f32 * period_px, 6.0f32), 1.0f32, 1.0f32, mut rng))
+    } else {
+        .None
+    }
+
+    let rad = (angle_deg * PI_F32) / 180.0f32
+    let ca = rad.cos() / period_px
+    let sa = rad.sin() / period_px
+    let phase_u = rng.next_f32()
+    let phase_v = rng.next_f32()
+
+    let ss = clamp_u64((10.0f32 / period_px).ceil().to_u64(), 2u64, 4u64)
+    let inv_ss = 1.0f32 / ss.to_f32()
+    let inv_ss2 = inv_ss * inv_ss
+
+    let out_data = Vec.filled<f32>(w * h, 0.0f32)
+    let chunk_rows = max_u64(1u64, min_u64(32u64, (h + 7u64) / 8u64))
+    let src_data: [f32] = shaped.data.view_of()
+    let cdf_slice: [f32] = cdf.view_of()
+    let rough_scale = 2.0f32 * rough_px / period_px
+    let drift_amp = grid_drift * 0.35f32
+
+    std.tasks.par_for_chunks_mut(mut out_data, chunk_rows * w) { ci, mut chunk =>
+        let rows = chunk.len() / w
+        let y0 = ci * chunk_rows
+        for r in 0..rows {
+            let y = y0 + r
+            let s_off = y * w
+            let d_off = r * w
+            let yf = y.to_f32()
+            for x in 0..w {
+                let c = src_data[s_off + x]
+                if c <= 0.0f32 {
+                    chunk[d_off + x] = 0.0f32
+                    continue
+                }
+                if c >= 1.0f32 {
+                    chunk[d_off + x] = 1.0f32
+                    continue
+                }
+                let thr = area_to_threshold(cdf_slice, c)
+                if rough_n is .Some(rn) {
+                    thr = thr + rn.data[s_off + x] * rough_scale * min_f32(8.0f32 * c, 1.0f32)
+                }
+                let du = match drift_x { .Some(dx) => dx.data[s_off + x] * drift_amp, .None => 0.0f32 }
+                let dv = match drift_y { .Some(dy) => dy.data[s_off + x] * drift_amp, .None => 0.0f32 }
+                let xf = x.to_f32()
+                let hits = 0.0f32
+                for sy in 0..ss {
+                    let py = yf + (sy.to_f32() + 0.5f32) * inv_ss
+                    for sx in 0..ss {
+                        let px = xf + (sx.to_f32() + 0.5f32) * inv_ss
+                        let u = px * ca + py * sa + phase_u + du
+                        let v = -px * sa + py * ca + phase_v + dv
+                        if raw_spot_fast(u, v, sid, cos_lut) < thr {
+                            hits = hits + 1.0f32
+                        }
+                    }
+                }
+                chunk[d_off + x] = hits * inv_ss2
+            }
+        }
+    }
+    let out = GrayImg { w, h, data: out_data }
+    let opt_sig = (if period_px >= FINE_SCREEN_PERIOD_PX { 0.30f32 } else { max_f32(0.30f32 * period_px, 0.30f32) }) * (1.0f32 - 0.8f32 * scan_alias)
+    if opt_sig > 0.15f32 {
+        gaussian_filter_gray(out, opt_sig, .Nearest)
+    } else {
+        out
+    }
+}
+
+/// Stochastic FM screening via blue-ish band-limited Gaussian noise threshold.
+pub fn fm_screen(
+    cov: GrayImg,
+    fm_dot_um: f32,
+    ppmm: f32,
+    min_dot: f32,
+    shadow_plug: f32,
+    mut rng: Prng,
+) -> GrayImg needs { std.tasks.Tasks } {
+    let dot_px = max_f32(fm_dot_um * ppmm * 1e-3f32, 0.75f32)
+    let shaped = shape_dots(cov, dot_px * 2.0f32, min_dot, shadow_plug, 0.0f32, mut rng)
+    let w = shaped.w
+    let h = shaped.h
+    let grain = smooth_noise(h, w, max_f32(dot_px * 0.45f32, 0.45f32), 1.0f32, 1.0f32, mut rng)
+    let out = GrayImg.zeros(w, h)
+    for i in 0..(w * h) {
+        let c = shaped.data[i]
+        if c <= 0.0f32 { continue }
+        if c >= 1.0f32 { out.data[i] = 1.0f32; continue }
+        let thr = ndtr(grain.data[i].to_f64()).to_f32()
+        out.data[i] = smoothstep_f32(thr - 0.08f32, thr + 0.08f32, c)
+    }
+    out
+}
+
+/// 1D ink starvation streaks along press travel axis ("x" or "y").
+pub fn streaks_1d(h: u64, w: u64, dir: str, ppmm: f32, mut rng: Prng) -> GrayImg {
+    let horizontal = ascii_lower(dir) == "x"
+    let len = if horizontal { h } else { w }
+    let raw = Vec.with_capacity<f32>(len)
+    for _ in 0..len { raw.push(rng.normal_f32()) }
+    let k = gaussian_kernel_1d(max_f32(1.2f32 * ppmm, 1.0f32))
+    let rad = k.len() / 2u64
+    let smoothed = Vec.filled<f32>(len, 0.0f32)
+    let max_v = 1e-6f32
+    for i in 0..len {
+        let acc = 0.0f32
+        for j in 0..k.len() {
+            let idx = reflect_index(i.to_i64() + j.to_i64() - rad.to_i64(), len)
+            acc = acc + raw[idx] * k[j]
+        }
+        let pos = max_f32(acc, 0.0f32)
+        smoothed[i] = pos
+        if pos > max_v { max_v = pos }
+    }
+    let out = GrayImg.zeros(w, h)
+    let inv = 1.0f32 / max_v
+    if horizontal {
+        for y in 0..h {
+            let v = smoothed[y] * inv
+            let row = y * w
+            for x in 0..w { out.data[row + x] = v }
+        }
+    } else {
+        for y in 0..h {
+            let row = y * w
+            for x in 0..w { out.data[row + x] = smoothed[x] * inv }
+        }
+    }
+    out
+}
+
+/// Directional press slur blur.
+pub fn apply_slur(cov: GrayImg, slur_um: f32, angle_deg: f32, ppmm: f32) -> GrayImg needs { std.tasks.Tasks } {
+    if slur_um <= 1e-2f32 { return cov.clone() }
+    let s = slur_um * ppmm * 1e-3f32
+    if s < 0.15f32 { return cov.clone() }
+    let rad = (angle_deg * PI_F32) / 180.0f32
+    let sx = max_f32(s * rad.cos().abs(), 0.0f32)
+    let sy = max_f32(s * rad.sin().abs(), 0.0f32)
+    let bl = gaussian_filter_gray_xy(cov, sy, sx, .Nearest)
+    let out = GrayImg.zeros(cov.w, cov.h)
+    for i in 0..cov.data.len() {
+        out.data[i] = max_f32(cov.data[i], 0.6f32 * bl.data[i])
+    }
+    out
+}
+
+/// Stage 4b: Composite ink plates onto linear paper reflectance via Murray-Davies + Beer-Lambert.
+@overflow(wrap)
+pub fn apply_inks(
+    mut sheet_lin: RgbImg,
+    plates: Map<str, GrayImg>,
+    dens_mods: Map<str, GrayImg>,
+    spot_colors: Map<str, [f32; 3]>,
+    p: PressStageParams,
+    ppmm: f32,
+    seed: i64,
+) needs { std.tasks.Tasks } {
+    let order = ["Y", "M", "C", "S", "K"]
+    let w = sheet_lin.w
+    let h = sheet_lin.h
+    let n = w * h
+    let um2px = ppmm * 1e-3f32
+    let pchunk = max_u64(4096u64, (n / 16u64) + 1u64)
+
+    for ink in order {
+        let .Some(raw_cov) = plates.get_view(ink) else { continue }
+        if !raw_cov.any_nonzero() { continue }
+        let rng = rng_for(seed, "ink:$ink")
+        let mis = p.misregistration_um.get(ink) ?? [0.0f32, 0.0f32]
+        let dx = mis[0] * um2px
+        let dy = mis[1] * um2px
+        let cov = shift_gray_par(raw_cov.to_owned(), dx, dy, .Nearest)
+        if p.slur_um > 1e-2f32 {
+            cov = apply_slur(cov, p.slur_um, p.slur_angle_deg, ppmm)
+        }
+
+        let dm_shifted: Option<GrayImg> = match dens_mods.get_view(ink) {
+            .Some(dm) => .Some(shift_gray_par(dm.to_owned(), dx, dy, .Nearest))
+            .None => .None
+        }
+
+        let dv: Option<GrayImg> = if p.density_variation > 1e-4f32 {
+            .Some(smooth_noise(h, w, max_f32(p.density_variation_mm * ppmm, 2.0f32), 1.0f32, 1.0f32, mut rng))
+        } else {
+            .None
+        }
+        let st: Option<GrayImg> = if p.starvation > 1e-4f32 {
+            .Some(streaks_1d(h, w, p.starvation_dir, ppmm, mut rng))
+        } else {
+            .None
+        }
+        let ig0: Option<GrayImg> = if p.ink_grain > 1e-4f32 {
+            .Some(smooth_noise(h, w, max_f32(0.06f32 * ppmm, 0.45f32), 1.0f32, 1.0f32, mut rng))
+        } else {
+            .None
+        }
+        let ig1: Option<GrayImg> = if p.ink_grain > 1e-4f32 {
+            .Some(smooth_noise(h, w, max_f32(0.25f32 * ppmm, 1.0f32), 1.0f32, 1.0f32, mut rng))
+        } else {
+            .None
+        }
+
+        let srgb = spot_colors.get(ink) ?? (p.ink_colors.get(ink) ?? [0.10f32, 0.095f32, 0.09f32])
+        let base_dens = p.ink_density.get(ink) ?? 1.0f32
+        let lut = InkTransmittanceLut.from_srgb(srgb)
+        let cov_v: [f32] = cov.data.view_of()
+        let dv_amt = p.density_variation
+        let st_amt = p.starvation
+        let ig_amt = p.ink_grain
+
+        std.tasks.par_for_chunks_mut(mut sheet_lin.data, pchunk * 3u64) { ci, mut chunk =>
+            let base_px = ci * pchunk
+            let np = chunk.len() / 3u64
+            for k in 0..np {
+                let i = base_px + k
+                let cv = clamp_f32(cov_v[i], 0.0f32, 1.0f32)
+                if cv <= 1e-5f32 { continue }
+                let d = base_dens
+                if dm_shifted is .Some(dm) { d = d * dm.data[i] }
+                if dv is .Some(dvn) { d = d * (1.0f32 + dv_amt * dvn.data[i]) }
+                if st is .Some(stn) { d = d * (1.0f32 - st_amt * stn.data[i]) }
+                if ig0 is .Some(g0) {
+                    let g1v = match ig1 { .Some(g1) => g1.data[i], .None => 0.0f32 }
+                    d = d * clamp_f32(1.0f32 + ig_amt * (0.9f32 * g0.data[i] + 0.35f32 * g1v), 0.3f32, 2.0f32)
+                }
+                let t = lut.eval(clamp_f32(d, 0.05f32, 3.0f32))
+                let j = k * 3u64
+                chunk[j] = chunk[j] * (1.0f32 - cv * (1.0f32 - t[0]))
+                chunk[j + 1u64] = chunk[j + 1u64] * (1.0f32 - cv * (1.0f32 - t[1]))
+                chunk[j + 2u64] = chunk[j + 2u64] * (1.0f32 - cv * (1.0f32 - t[2]))
+            }
+        }
+    }
+}

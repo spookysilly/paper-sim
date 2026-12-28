@@ -1,0 +1,595 @@
+namespace papel_studio
+
+// ============================================================================
+// Reactive Studio State, Messages & GPU Image Upload Sync
+// ============================================================================
+
+pub enum Msg {
+    SelectRun { run_id: str },
+    SelectPreset { name: str },
+    SetSlider { id: SliderId, value: f32 },
+    ToggleStackPass { id: StackPassId },
+    ResetStackPasses,
+    ToggleLoupe,
+    ToggleOriginal,
+    CanvasClick { nx: f32, ny: f32 },
+    CopyCli,
+    ResetParams,
+    SaveRun,
+    GenerateSample,
+    RefreshRuns,
+    PollRuns,
+    ToggleTheme,
+    PrevRun,
+    NextRun,
+    EscapeAction,
+}
+
+pub struct RunItem {
+    pub record: papel.RunRecord
+    pub display_name: str
+    pub timestamp_short: str
+    pub thumb_w: u64
+    pub thumb_h: u64
+    pub thumb_rgba: Vec<u8>
+    pub thumb_image: ui.ImageId
+    pub thumb_dirty: bool
+}
+
+pub struct StudioState {
+    pub store_root: str
+    pub runs: Vec<RunItem>
+    pub selected_run_id: Option<str>
+    pub loaded_source: Option<LoadedSource>
+    pub loaded_run_id: str
+    pub params: Option<ParamSession>
+    pub presets: Vec<PresetOption>
+    pub preview_rgba: Vec<u8>
+    pub preview_w: u64
+    pub preview_h: u64
+    pub preview_full_w: u64
+    pub preview_full_h: u64
+    pub preview_image: ui.ImageId
+    pub preview_dirty: bool
+    pub last_live_w: u64
+    pub last_live_h: u64
+    pub last_live_rgba: Vec<u8>
+    pub loupe_mode: bool
+    pub loupe_focus_x: f32
+    pub loupe_focus_y: f32
+    pub show_original: bool
+    pub last_render_ms: Option<f64>
+    pub status_notice: Option<str>
+    pub error_notice: Option<str>
+    pub dark_mode: bool
+    pub last_index_len: u64
+    pub pending_clipboard: Option<str>
+}
+
+pub fn StudioState.new_for_launch(
+    store_root: str,
+    initial_run: Option<str>,
+    initial_preset: Option<str>,
+    initial_stacks: [str],
+    initial_loupe: bool,
+    dark_mode: bool,
+) -> StudioState needs { std.sys.Env, std.sys.Fs, std.tasks.Tasks } {
+    let st = StudioState {
+        store_root: store_root.clone(),
+        runs: [],
+        selected_run_id: .None,
+        loaded_source: .None,
+        loaded_run_id: "",
+        params: .None,
+        presets: available_presets(),
+        preview_rgba: [],
+        preview_w: 0u64,
+        preview_h: 0u64,
+        preview_full_w: 0u64,
+        preview_full_h: 0u64,
+        preview_image: ui.ImageId.none(),
+        preview_dirty: false,
+        last_live_w: 0u64,
+        last_live_h: 0u64,
+        last_live_rgba: [],
+        loupe_mode: initial_loupe,
+        loupe_focus_x: 0.5f32,
+        loupe_focus_y: 0.5f32,
+        show_original: false,
+        last_render_ms: .None,
+        status_notice: .None,
+        error_notice: .None,
+        dark_mode,
+        last_index_len: 0u64,
+        pending_clipboard: .None,
+    }
+
+    st.refresh_runs_internal(false)
+
+    // Choose initial run
+    let target_id: Option<str> = match initial_run {
+        .Some(query) => {
+            let recs: Vec<papel.RunRecord> = []
+            for item in st.runs { recs.push(item.record.clone()) }
+            let found = try { Option<papel.RunRecord>.Some(papel.resolve_run(recs, query)?) } catch { _ => Option<papel.RunRecord>.None }
+            match found {
+                .Some(rec) => .Some(rec.run_id)
+                .None => {
+                    st.error_notice = .Some("Run '$query' not found in ${st.store_root}")
+                    .None
+                }
+            }
+        }
+        .None => {
+            if !st.runs.is_empty() { .Some(st.runs[0u64].record.run_id.clone()) }
+            else { .None }
+        }
+    }
+
+    if target_id is .Some(rid) {
+        st.select_run_internal(rid, initial_preset, initial_stacks)
+    }
+
+    st
+}
+
+pub fn StudioState.selected_run(s: StudioState) -> Option<RunItem> {
+    let .Some(sel) = s.selected_run_id else { return .None }
+    for item in s.runs {
+        if item.record.run_id == sel { return .Some(item.clone()) }
+    }
+    .None
+}
+
+pub fn StudioState.is_dirty(s: StudioState) -> bool {
+    match s.params {
+        .Some(p) => p.is_dirty()
+        .None => false
+    }
+}
+
+pub fn StudioState.has_unsaved_changes(s: StudioState) -> bool {
+    let .Some(p) = s.params else { return false }
+    if p.is_dirty() { return true }
+    if s.selected_run() is .Some(run) {
+        if !p.is_recipe() && p.preset_name != run.record.preset { return true }
+    }
+    false
+}
+
+priv fn index_file_len(store_root: str) -> u64 needs { std.sys.Fs } {
+    let path = papel.index_path(store_root)
+    if !fs_exists(path) { return 0u64 }
+    try {
+        let bytes = papel.read_bytes_file(path)?
+        bytes.len()
+    } catch {
+        _ => 0u64
+    }
+}
+
+pub fn StudioState.refresh_runs_internal(mut s: StudioState, preserve_selection: bool) needs { std.sys.Env, std.sys.Fs, std.tasks.Tasks } {
+    s.last_index_len = index_file_len(s.store_root)
+    let records = papel.read_index(s.store_root)
+
+    let next_runs: Vec<RunItem> = []
+    for rec in records {
+        // Reuse existing decoded thumbnail & GPU ImageId when run_id and image path match
+        let reused: Option<RunItem> = .None
+        for old in s.runs {
+            if old.record.run_id == rec.run_id && old.record.image == rec.image && old.thumb_w > 0u64 {
+                reused = .Some(RunItem {
+                    record: rec.clone(),
+                    display_name: run_display_name(rec),
+                    timestamp_short: format_timestamp_short(rec.created_at),
+                    thumb_w: old.thumb_w,
+                    thumb_h: old.thumb_h,
+                    thumb_rgba: old.thumb_rgba.clone(),
+                    thumb_image: old.thumb_image,
+                    thumb_dirty: old.thumb_dirty,
+                })
+                break
+            }
+        }
+        match reused {
+            .Some(item) => next_runs.push(move item)
+            .None => {
+                let empty_rgba: Vec<u8> = []
+                let (tw, th, trgba) = try { load_thumbnail_rgba(rec.image, THUMB_MAX_PX)? } catch { _ => (0u64, 0u64, empty_rgba) }
+                next_runs.push(RunItem {
+                    record: rec.clone(),
+                    display_name: run_display_name(rec),
+                    timestamp_short: format_timestamp_short(rec.created_at),
+                    thumb_w: tw,
+                    thumb_h: th,
+                    thumb_rgba: trgba,
+                    thumb_image: ui.ImageId.none(),
+                    thumb_dirty: tw > 0u64 && th > 0u64,
+                })
+            }
+        }
+    }
+    s.runs = move next_runs
+
+    if preserve_selection {
+        let still_exists = false
+        if s.selected_run_id is .Some(sel) {
+            for r in s.runs {
+                if r.record.run_id == sel { still_exists = true; break }
+            }
+        }
+        if !still_exists {
+            if !s.runs.is_empty() {
+                let first_id = s.runs[0u64].record.run_id.clone()
+                s.select_run_internal(first_id, .None, [])
+            } else {
+                s.selected_run_id = .None
+                s.loaded_source = .None
+                s.params = .None
+                s.preview_w = 0u64
+                s.preview_h = 0u64
+                s.preview_rgba = []
+                s.preview_dirty = true
+            }
+        }
+    }
+}
+
+priv fn build_session_for_run(
+    record_preset: str,
+    src_opt: Option<LoadedSource>,
+    preset_override: Option<str>,
+) -> Option<ParamSession> needs { std.sys.Env, std.sys.Fs } {
+    if preset_override is .Some(ov) {
+        let sess = try { ParamSession.from_preset(ov)? } catch {
+            _ => try { ParamSession.from_preset(record_preset)? } catch {
+                _ => try { ParamSession.from_preset("cmyk-offset-vintage")? } catch { _ => return .None }
+            }
+        }
+        if src_opt is .Some(src) { sess.set_baseline_seed(src.seed) }
+        return .Some(sess)
+    }
+
+    if src_opt is .Some(src) {
+        if src.is_recipe_run {
+            if src.saved_recipe is .Some(sr) {
+                let sess = ParamSession.from_recipe(sr, src.saved_recipe_path)
+                sess.set_baseline_seed(src.seed)
+                if !src.saved_appended_steps.is_empty() {
+                    let (extra, stack) = split_pipeline_steps(src.saved_appended_steps)
+                    sess.extra_appended_steps = extra
+                    sess.set_stack_passes(stack)
+                }
+                return .Some(sess)
+            }
+        }
+    }
+
+    let loaded = try { Option<ParamSession>.Some(ParamSession.from_preset(record_preset)?) } catch { _ => Option<ParamSession>.None }
+    if loaded is .Some(sess) {
+        if src_opt is .Some(src) {
+            sess.set_baseline_seed(src.seed)
+            if src.saved_params is .Some(sp) {
+                sess.current = sp.clone()
+            }
+            if !src.saved_appended_steps.is_empty() {
+                let (extra, stack) = split_pipeline_steps(src.saved_appended_steps)
+                sess.extra_appended_steps = extra
+                sess.set_stack_passes(stack)
+            }
+        }
+        return .Some(sess)
+    }
+
+    let fb = try { ParamSession.from_preset("cmyk-offset-vintage")? } catch { _ => return .None }
+    if src_opt is .Some(src) { fb.set_baseline_seed(src.seed) }
+    .Some(fb)
+}
+
+pub fn StudioState.select_run_internal(
+    mut s: StudioState,
+    run_id: str,
+    preset_override: Option<str>,
+    initial_stacks: [str],
+) needs { std.sys.Env, std.sys.Fs, std.tasks.Tasks } {
+    let rec_opt: Option<papel.RunRecord> = .None
+    for item in s.runs {
+        if item.record.run_id == run_id {
+            rec_opt = .Some(item.record.clone())
+            break
+        }
+    }
+    let .Some(rec) = rec_opt else { return }
+
+    s.selected_run_id = .Some(run_id.clone())
+    s.show_original = false
+    s.error_notice = .None
+    s.status_notice = .None
+
+    let src = try { load_run_source(rec)? } catch {
+        e => {
+            s.error_notice = .Some("Could not load source: ${e.msg}")
+            s.loaded_source = .None
+            s.params = .None
+            return
+        }
+    }
+
+    let sess_opt = build_session_for_run(rec.preset, .Some(src.clone()), preset_override)
+    if sess_opt is .Some(sess) {
+        for spec in initial_stacks {
+            let _ = try { sess.stack_passes.apply_cli_spec(spec)? } catch {
+                e => { s.error_notice = .Some(e.msg) }
+            }
+        }
+        s.params = .Some(sess)
+    } else {
+        s.params = .None
+    }
+
+    s.loaded_source = .Some(src)
+    s.loaded_run_id = run_id.clone()
+    s.trigger_render()
+}
+
+pub fn StudioState.trigger_render(mut s: StudioState) needs { std.sys.Env, std.sys.Fs, std.tasks.Tasks } {
+    if s.show_original {
+        s.apply_original_preview()
+        return
+    }
+    let .Some(src) = s.loaded_source else { return }
+    let .Some(sess) = s.params else { return }
+
+    let frame = render_preview_sync(src, sess, s.loupe_mode, s.loupe_focus_x, s.loupe_focus_y)
+    s.last_render_ms = .Some(frame.duration_ms)
+    if frame.error is .Some(e) {
+        s.error_notice = .Some("Render error: $e")
+        return
+    }
+    s.error_notice = .None
+    s.preview_w = frame.w
+    s.preview_h = frame.h
+    s.preview_full_w = frame.full_w
+    s.preview_full_h = frame.full_h
+    s.preview_rgba = frame.rgba.clone()
+    s.last_live_w = frame.w
+    s.last_live_h = frame.h
+    s.last_live_rgba = move frame.rgba
+    s.preview_dirty = true
+}
+
+priv fn StudioState.apply_original_preview(mut s: StudioState) {
+    let .Some(src) = s.loaded_source else { return }
+    if s.loupe_mode {
+        if src.original_rgb is .Some(rgb) {
+            let (w, h, rgba) = crop_loupe_rgba(rgb, s.loupe_focus_x, s.loupe_focus_y, LOUPE_CROP_PX)
+            if w > 0u64 && h > 0u64 {
+                s.preview_w = w
+                s.preview_h = h
+                s.preview_rgba = move rgba
+                s.preview_dirty = true
+                return
+            }
+        }
+    }
+    if src.original_w > 0u64 && src.original_h > 0u64 {
+        s.preview_w = src.original_w
+        s.preview_h = src.original_h
+        s.preview_rgba = src.original_rgba.clone()
+        s.preview_dirty = true
+    }
+}
+
+pub fn StudioState.handle_msg(mut s: StudioState, msg: Msg) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.tasks.Tasks } {
+    match msg {
+        .SelectRun { run_id } => {
+            s.select_run_internal(run_id, .None, [])
+        }
+        .SelectPreset { name } => {
+            if s.params is .Some(cur) {
+                let prev_seed = cur.seed
+                let prev_stack = cur.stack_passes
+                let prev_extra = cur.extra_appended_steps.clone()
+                let next = try { ParamSession.from_preset(name)? } catch {
+                    e => { s.error_notice = .Some("Failed to load preset '$name': ${e.msg}"); return }
+                }
+                next.set_baseline_seed(prev_seed)
+                next.extra_appended_steps = prev_extra
+                next.stack_passes = prev_stack
+                s.params = .Some(next)
+                s.show_original = false
+                s.status_notice = .None
+                s.trigger_render()
+            }
+        }
+        .SetSlider { id, value } => {
+            if s.params is .Some(cur) {
+                let next = cur.clone()
+                next.set(id, value)
+                s.params = .Some(next)
+                s.show_original = false
+                s.status_notice = .None
+                s.trigger_render()
+            }
+        }
+        .ToggleStackPass { id } => {
+            if s.params is .Some(cur) {
+                let next = cur.clone()
+                let _ = next.stack_passes.toggle(id)
+                s.params = .Some(next)
+                s.show_original = false
+                s.status_notice = .None
+                s.trigger_render()
+            }
+        }
+        .ResetStackPasses => {
+            if s.params is .Some(cur) {
+                let next = cur.clone()
+                next.stack_passes.reset()
+                s.params = .Some(next)
+                s.show_original = false
+                s.status_notice = .None
+                s.trigger_render()
+            }
+        }
+        .ToggleLoupe => {
+            if s.selected_run_id is .None { return }
+            s.loupe_mode = !s.loupe_mode
+            s.status_notice = .None
+            s.trigger_render()
+        }
+        .ToggleOriginal => {
+            if s.selected_run_id is .None { return }
+            s.show_original = !s.show_original
+            s.status_notice = .None
+            if s.show_original {
+                s.apply_original_preview()
+            } else {
+                s.trigger_render()
+            }
+        }
+        .CanvasClick { nx, ny } => {
+            if s.selected_run_id is .None { return }
+            let fx = clamp_f32(nx, 0.0f32, 1.0f32)
+            let fy = clamp_f32(ny, 0.0f32, 1.0f32)
+            if !s.loupe_mode {
+                s.loupe_mode = true
+                s.loupe_focus_x = fx
+                s.loupe_focus_y = fy
+            } else {
+                // Click inside 1:1 loupe pans the focus window smoothly
+                let step_x = if s.preview_full_w > 0u64 { s.preview_w.to_f32() / s.preview_full_w.to_f32() } else { 0.35f32 }
+                let step_y = if s.preview_full_h > 0u64 { s.preview_h.to_f32() / s.preview_full_h.to_f32() } else { 0.35f32 }
+                s.loupe_focus_x = clamp_f32(s.loupe_focus_x + (fx - 0.5f32) * step_x, 0.0f32, 1.0f32)
+                s.loupe_focus_y = clamp_f32(s.loupe_focus_y + (fy - 0.5f32) * step_y, 0.0f32, 1.0f32)
+            }
+            s.trigger_render()
+        }
+        .CopyCli => {
+            let .Some(sess) = s.params else { return }
+            let inp: Option<str> = match s.loaded_source {
+                .Some(src) => src.input_path.clone()
+                .None => .None
+            }
+            let blk = match s.loaded_source {
+                .Some(src) => src.block
+                .None => false
+            }
+            let cmd = sess.build_cli_command(inp, blk)
+            s.pending_clipboard = .Some(cmd.clone())
+            s.status_notice = .Some("Copied CLI command")
+            s.error_notice = .None
+        }
+        .ResetParams => {
+            if s.params is .Some(cur) {
+                let next = cur.clone()
+                next.reset()
+                s.params = .Some(next)
+                s.show_original = false
+                s.status_notice = .Some("Parameters reset")
+                s.trigger_render()
+            }
+        }
+        .SaveRun => {
+            let .Some(src) = s.loaded_source else { return }
+            let .Some(sess) = s.params else { return }
+            let src_id = s.selected_run_id ?? ""
+            let rec = try { save_run_bundle(s.store_root, src, sess, src_id)? } catch {
+                e => { s.error_notice = .Some("Save failed: ${e.msg}"); return }
+            }
+            let rid = rec.run_id.clone()
+            s.refresh_runs_internal(false)
+            s.select_run_internal(rid.clone(), .None, [])
+            let short_id = if rid.len() >= 8u64 { rid[0..8].clone() } else { rid }
+            s.status_notice = .Some("Saved run $short_id")
+        }
+        .GenerateSample => {
+            let rec = try { generate_sample_run(s.store_root)? } catch {
+                e => { s.error_notice = .Some("Sample failed: ${e.msg}"); return }
+            }
+            let rid = rec.run_id.clone()
+            s.refresh_runs_internal(false)
+            s.select_run_internal(rid, .None, [])
+            s.status_notice = .Some("Created sample run")
+        }
+        .RefreshRuns => {
+            s.refresh_runs_internal(true)
+            s.status_notice = .Some("Store refreshed")
+        }
+        .PollRuns => {
+            let cur_len = index_file_len(s.store_root)
+            if cur_len != s.last_index_len {
+                s.refresh_runs_internal(true)
+            }
+        }
+        .ToggleTheme => {
+            s.dark_mode = !s.dark_mode
+        }
+        .PrevRun => {
+            s.step_run(-1i64)
+        }
+        .NextRun => {
+            s.step_run(1i64)
+        }
+        .EscapeAction => {
+            if s.show_original {
+                s.show_original = false
+                s.trigger_render()
+            } else if s.loupe_mode {
+                s.loupe_mode = false
+                s.trigger_render()
+            }
+        }
+    }
+}
+
+priv fn StudioState.step_run(mut s: StudioState, delta: i64) needs { std.sys.Env, std.sys.Fs, std.tasks.Tasks } {
+    if s.runs.is_empty() { return }
+    let cur_idx: i64 = 0i64
+    if s.selected_run_id is .Some(sel) {
+        for i in 0..s.runs.len() {
+            if s.runs[i].record.run_id == sel {
+                cur_idx = i.to_i64()
+                break
+            }
+        }
+    }
+    let next_idx = cur_idx + delta
+    if next_idx < 0i64 { next_idx = 0i64 }
+    let max_idx = (s.runs.len() - 1u64).to_i64()
+    if next_idx > max_idx { next_idx = max_idx }
+    let target_id = s.runs[next_idx.to_u64()].record.run_id.clone()
+    if s.selected_run_id is .Some(sel) {
+        if sel == target_id { return }
+    }
+    s.select_run_internal(target_id, .None, [])
+}
+
+/// Upload dirty RGBA8 preview & thumbnail buffers to the active `ui.Window` GPU texture table,
+/// and flush any pending clipboard write.
+pub fn StudioState.sync_gpu_images(mut s: StudioState, mut sh: ui.Window) needs { ui.WindowHost } {
+    if s.pending_clipboard is .Some(txt) {
+        let _ = sh.clipboard_write(txt)
+        s.pending_clipboard = .None
+    }
+
+    if s.preview_dirty {
+        if s.preview_w > 0u64 && s.preview_h > 0u64 && !s.preview_rgba.is_empty() {
+            s.preview_image = sh.replace_image(s.preview_image, s.preview_rgba.view_of(), s.preview_w, s.preview_h)
+        } else if !s.preview_image.is_none() {
+            sh.release_image(s.preview_image)
+            s.preview_image = ui.ImageId.none()
+        }
+        s.preview_dirty = false
+    }
+
+    for i in 0..s.runs.len() {
+        if s.runs[i].thumb_dirty {
+            if s.runs[i].thumb_w > 0u64 && s.runs[i].thumb_h > 0u64 && !s.runs[i].thumb_rgba.is_empty() {
+                let prev = s.runs[i].thumb_image
+                s.runs[i].thumb_image = sh.replace_image(prev, s.runs[i].thumb_rgba.view_of(), s.runs[i].thumb_w, s.runs[i].thumb_h)
+            }
+            s.runs[i].thumb_dirty = false
+        }
+    }
+}

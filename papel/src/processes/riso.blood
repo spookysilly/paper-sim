@@ -1,0 +1,478 @@
+namespace papel
+
+/// Separate RGB artwork into N Risograph spot drums via a parallel 17x17x17 projected Gauss-Newton LUT.
+@overflow(wrap)
+pub fn separate_riso_drums(art: RgbImg, drums: [RisoDrum]) -> Vec<GrayImg> needs { std.tasks.Tasks } {
+    let w = art.w
+    let h = art.h
+    let nd = drums.len()
+    if nd == 0u64 { return [] }
+
+    // Precompute linear transmittances T_d = ink_transmittance(color)^density
+    let trans: Vec<[f64; 3]> = []
+    for d in drums {
+        let t = ink_transmittance_rgb(d.color)
+        trans.push([
+            t[0].pow(d.density).to_f64(),
+            t[1].pow(d.density).to_f64(),
+            t[2].pow(d.density).to_f64(),
+        ])
+    }
+
+    // Build 17^3 LUT in parallel across ir slices (zero per-cell heap allocation for nd <= 8)
+    let gn: u64 = 17u64
+    let lut = Vec.filled<f32>(gn * gn * gn * nd, 0.0f32)
+    let inv_n = 1.0 / (gn - 1u64).to_f64()
+    let ch_w: [f64; 3] = [1.0, 1.2, 0.95]
+    let slice_elems = gn * gn * nd
+    let trans_v: [[f64; 3]] = trans.view_of()
+
+    std.tasks.par_for_chunks_mut(mut lut, slice_elems) { ir, mut chunk =>
+        let lr = max_f64(srgb_to_linear_val((ir.to_f64() * inv_n).to_f32()).to_f64(), 1e-4)
+        let lnr = lr.ln()
+        let cov_buf = Vec.filled<f64>(nd, 0.0)
+        for ig in 0..gn {
+            let lg = max_f64(srgb_to_linear_val((ig.to_f64() * inv_n).to_f32()).to_f64(), 1e-4)
+            let lng = lg.ln()
+            for ib in 0..gn {
+                let lb = max_f64(srgb_to_linear_val((ib.to_f64() * inv_n).to_f32()).to_f64(), 1e-4)
+                let lnb = lb.ln()
+                let target = [lr, lg, lb]
+                let ln_target = [lnr, lng, lnb]
+                for d in 0..nd { cov_buf[d] = 0.0 }
+
+                // Up to 32 iterations of projected coordinate Gauss-Newton with early exit
+                for _ in 0..32u64 {
+                    let max_step = 0.0
+                    for d in 0..nd {
+                        let rest0 = 1.0; let rest1 = 1.0; let rest2 = 1.0
+                        for o in 0..nd {
+                            if o != d {
+                                let co = cov_buf[o]
+                                if co > 0.0 {
+                                    rest0 = rest0 * (1.0 - co * (1.0 - trans_v[o][0]))
+                                    rest1 = rest1 * (1.0 - co * (1.0 - trans_v[o][1]))
+                                    rest2 = rest2 * (1.0 - co * (1.0 - trans_v[o][2]))
+                                }
+                            }
+                        }
+                        let rest = [rest0, rest1, rest2]
+                        let cd = cov_buf[d]
+                        let grad = 0.008
+                        let hess = 1e-3
+                        for c in 0..3u64 {
+                            let a = 1.0 - trans_v[d][c]
+                            let pred = max_f64(rest[c] * (1.0 - cd * a), 1e-5)
+                            let dpred = -(rest[c] * a)
+                            let e_lin = pred - target[c]
+                            let e_log = pred.ln() - ln_target[c]
+                            let dp_p = dpred / pred
+                            grad = grad + ch_w[c] * (1.5 * e_lin * dpred + 0.65 * e_log * dp_p)
+                            hess = hess + ch_w[c] * (1.5 * dpred * dpred + 0.65 * dp_p * dp_p)
+                        }
+                        let next_c = clamp_f64(cd - 0.75 * grad / hess, 0.0, 1.0)
+                        let diff = (next_c - cd).abs()
+                        if diff > max_step { max_step = diff }
+                        cov_buf[d] = next_c
+                    }
+                    if max_step < 1e-5 { break }
+                }
+                let base = (ig * gn + ib) * nd
+                for d in 0..nd {
+                    chunk[base + d] = cov_buf[d].to_f32()
+                }
+            }
+        }
+    }
+
+    // Parallel trilinear sample per drum
+    let plates: Vec<GrayImg> = []
+    let nm1 = (gn - 1u64).to_f32()
+    let n = w * h
+    let art_v: [f32] = art.data.view_of()
+    let lut_v: [f32] = lut.view_of()
+    let pchunk = max_u64(8192u64, (n / 16u64) + 1u64)
+    for d in 0..nd {
+        let pdata = Vec.filled<f32>(n, 0.0f32)
+        std.tasks.par_for_chunks_mut(mut pdata, pchunk) { ci, mut chunk =>
+            let base_px = ci * pchunk
+            for k in 0..chunk.len() {
+                let j = (base_px + k) * 3u64
+                let fr = clamp_f32(art_v[j], 0.0f32, 1.0f32) * nm1
+                let fg = clamp_f32(art_v[j + 1u64], 0.0f32, 1.0f32) * nm1
+                let fb = clamp_f32(art_v[j + 2u64], 0.0f32, 1.0f32) * nm1
+                let r0 = min_u64(fr.floor().to_u64(), gn - 1u64)
+                let g0 = min_u64(fg.floor().to_u64(), gn - 1u64)
+                let b0 = min_u64(fb.floor().to_u64(), gn - 1u64)
+                let r1 = min_u64(r0 + 1u64, gn - 1u64)
+                let g1 = min_u64(g0 + 1u64, gn - 1u64)
+                let b1 = min_u64(b0 + 1u64, gn - 1u64)
+                let tr = fr - r0.to_f32()
+                let tg = fg - g0.to_f32()
+                let tb = fb - b0.to_f32()
+                let itb = 1.0f32 - tb
+                let itg = 1.0f32 - tg
+
+                let i000 = ((r0 * gn + g0) * gn + b0) * nd + d
+                let i001 = ((r0 * gn + g0) * gn + b1) * nd + d
+                let i010 = ((r0 * gn + g1) * gn + b0) * nd + d
+                let i011 = ((r0 * gn + g1) * gn + b1) * nd + d
+                let i100 = ((r1 * gn + g0) * gn + b0) * nd + d
+                let i101 = ((r1 * gn + g0) * gn + b1) * nd + d
+                let i110 = ((r1 * gn + g1) * gn + b0) * nd + d
+                let i111 = ((r1 * gn + g1) * gn + b1) * nd + d
+
+                let c00 = lut_v[i000] * itb + lut_v[i001] * tb
+                let c01 = lut_v[i010] * itb + lut_v[i011] * tb
+                let c10 = lut_v[i100] * itb + lut_v[i101] * tb
+                let c11 = lut_v[i110] * itb + lut_v[i111] * tb
+                let c0 = c00 * itg + c01 * tg
+                let c1 = c10 * itg + c11 * tg
+                chunk[k] = c0 * (1.0f32 - tr) + c1 * tr
+            }
+        }
+        plates.push(GrayImg { w, h, data: pdata })
+    }
+    plates
+}
+
+/// Organic Risograph grain-touch screening with rotated stencil mesh and rich-solid pinholes.
+@overflow(wrap)
+pub fn screen_riso_grain(
+    cov: GrayImg,
+    lpi: f32,
+    angle_deg: f32,
+    grain: f32,
+    dpi: f32,
+    mut rng: Prng,
+) -> GrayImg needs { std.tasks.Tasks } {
+    let w = cov.w
+    let h = cov.h
+    let n = w * h
+    let period = max_f32(dpi / max_f32(lpi, 10.0f32), 1.5f32)
+    let n_fine = smooth_noise(h, w, max_f32(0.14f32 * period, 0.35f32), 1.0f32, 1.0f32, mut rng)
+    let n_med = smooth_noise(h, w, max_f32(0.42f32 * period, 0.8f32), 1.0f32, 1.0f32, mut rng)
+
+    let rad = angle_deg * PI_F32 / 180.0f32
+    let inv_period = 1.0f32 / period
+    let ca = rad.cos() * inv_period
+    let sa = rad.sin() * inv_period
+    let g_amt = clamp_f32(grain, 0.05f32, 1.0f32)
+    let cos_lut = CosLut.new()
+
+    let field_data = Vec.filled<f32>(n, 0.0f32)
+    let nf_v: [f32] = n_fine.data.view_of()
+    let nm_v: [f32] = n_med.data.view_of()
+    let chunk_rows = max_u64(1u64, min_u64(32u64, (h + 15u64) / 16u64))
+    std.tasks.par_for_chunks_mut(mut field_data, chunk_rows * w) { ci, mut chunk =>
+        let rows = chunk.len() / w
+        let y0 = ci * chunk_rows
+        for r in 0..rows {
+            let y = y0 + r
+            let yf = y.to_f32()
+            let srow = y * w
+            let drow = r * w
+            let y_sa = yf * sa
+            let y_ca = yf * ca
+            let y_ign = 0.00583715f32 * yf
+            for x in 0..w {
+                let xf = x.to_f32()
+                let idx = srow + x
+                let ign = ((52.9829189f32 * ((0.06711056f32 * xf + y_ign).fract())).fract()) * 2.0f32 - 1.0f32
+                let u = xf * ca + y_sa
+                let v = -xf * sa + y_ca
+                let mesh = 0.5f32 * (cos_lut.cos_turns(u) + cos_lut.cos_turns(v))
+                chunk[drow + x] = 0.45f32 * nf_v[idx] + 0.30f32 * nm_v[idx] + 0.15f32 * ign + 0.25f32 * mesh
+            }
+        }
+    }
+    let field = GrayImg { w, h, data: field_data }
+    let (m, sd_raw) = field.mean_std_f64()
+    let sd = max_f64(sd_raw, 1e-6)
+    let inv_sd = 1.0 / sd
+    let soft = clamp_f32(0.24f32 - 0.16f32 * g_amt, 0.04f32, 0.24f32)
+
+    let out_data = Vec.filled<f32>(n, 0.0f32)
+    let cov_v: [f32] = cov.data.view_of()
+    let fld_v: [f32] = field.data.view_of()
+    let pchunk = max_u64(8192u64, (n / 16u64) + 1u64)
+    std.tasks.par_for_chunks_mut(mut out_data, pchunk) { ci, mut chunk =>
+        let base = ci * pchunk
+        for k in 0..chunk.len() {
+            let i = base + k
+            let c = clamp_f32(cov_v[i], 0.0f32, 1.0f32)
+            if c <= 1e-4f32 { continue }
+            let z = (fld_v[i].to_f64() - m) * inv_sd
+            let thr = ndtr(z).to_f32()
+            let sc = smoothstep_f32(thr - soft, thr + soft, c)
+            if c > 0.92f32 {
+                let pin = if nf_v[i] < -1.75f32 { 0.72f32 } else { 1.0f32 }
+                chunk[k] = max_f32(sc, c * pin)
+            } else {
+                chunk[k] = sc
+            }
+        }
+    }
+    GrayImg { w, h, data: out_data }
+}
+
+/// Causal +y soy-ink smudge smearing heavy ink downward along feed direction (cache-sequential row pass).
+@overflow(wrap)
+pub fn apply_soy_smudge(
+    mut sheet_lin: RgbImg,
+    total_ink: GrayImg,
+    avg_tint: RgbImg,
+    strength: f32,
+    ppmm: f32,
+    mut rng: Prng,
+) needs { std.tasks.Tasks } {
+    if strength <= 1e-4f32 { return }
+    let w = sheet_lin.w
+    let h = sheet_lin.h
+    let len_px = clamp_f32(2.4f32 * ppmm, 3.0f32, 42.0f32)
+    let decay = (-1.0f32 / len_px).exp()
+    let idecay = 1.0f32 - decay
+    let s16 = strength * 0.16f32
+    let grain = smooth_noise(h, w, max_f32(0.15f32 * ppmm, 0.6f32), 6.0f32, 1.0f32, mut rng)
+
+    let carry = Vec.filled<f32>(w, 0.0f32)
+    let cr = Vec.filled<f32>(w, 0.5f32)
+    let cg = Vec.filled<f32>(w, 0.5f32)
+    let cb = Vec.filled<f32>(w, 0.5f32)
+    let ti_v: [f32] = total_ink.data.view_of()
+    let at_v: [f32] = avg_tint.data.view_of()
+    let gr_v: [f32] = grain.data.view_of()
+
+    for y in 0..h {
+        let row = y * w
+        for x in 0..w {
+            let idx = row + x
+            let heavy = clamp_f32(ti_v[idx] - 0.50f32, 0.0f32, 1.5f32)
+            let j = idx * 3u64
+            let cv = carry[x]
+            if heavy > 1e-4f32 {
+                let next_c = cv * decay + heavy * idecay
+                let blend = if next_c > 1e-5f32 { (heavy * idecay) / next_c } else { 0.0f32 }
+                cr[x] = lerp_f32(cr[x], at_v[j], blend)
+                cg[x] = lerp_f32(cg[x], at_v[j + 1u64], blend)
+                cb[x] = lerp_f32(cb[x], at_v[j + 2u64], blend)
+                cv = next_c
+            } else {
+                cv = cv * decay
+            }
+            carry[x] = cv
+            if cv > 1e-3f32 {
+                let gmod = clamp_f32(0.65f32 + 0.35f32 * gr_v[idx], 0.15f32, 1.35f32)
+                let amt = clamp_f32(cv * s16 * gmod, 0.0f32, 0.35f32)
+                sheet_lin.data[j] = sheet_lin.data[j] * (1.0f32 - amt * (1.0f32 - cr[x]))
+                sheet_lin.data[j + 1u64] = sheet_lin.data[j + 1u64] * (1.0f32 - amt * (1.0f32 - cg[x]))
+                sheet_lin.data[j + 2u64] = sheet_lin.data[j + 2u64] * (1.0f32 - amt * (1.0f32 - cb[x]))
+            }
+        }
+    }
+}
+
+/// Twin rubber feed roller tracks transferring picked-up ink down the sheet.
+pub fn apply_roller_marks(
+    mut sheet_lin: RgbImg,
+    total_ink: GrayImg,
+    avg_tint: RgbImg,
+    strength: f32,
+    ppmm: f32,
+) {
+    if strength <= 1e-4f32 || !total_ink.any_nonzero() { return }
+    let w = sheet_lin.w
+    let h = sheet_lin.h
+    let tracks = [0.455f32 * w.to_f32(), 0.545f32 * w.to_f32()]
+    let half_w = max_f32(1.6f32 * ppmm, 2.0f32)
+    let pitch = max_f32(1.2f32 * ppmm, 2.0f32)
+    let decay = (-1.0f32 / max_f32(45.0f32 * ppmm, 12.0f32)).exp()
+
+    for cx in tracks {
+        let x0 = clamp_i64((cx - half_w * 1.4f32).floor().to_i64(), 0i64, w.to_i64() - 1i64).to_u64()
+        let x1 = clamp_i64((cx + half_w * 1.4f32).ceil().to_i64(), 0i64, w.to_i64() - 1i64).to_u64()
+        // Pre-ink roller carry from mean track ink
+        let mean_ink = 0.0f32
+        let cnt = 0.0f32
+        let tr_acc = 0.0f32
+        let tg_acc = 0.0f32
+        let tb_acc = 0.0f32
+        for y in 0..h {
+            let row = y * w
+            for x in x0..=x1 {
+                let iv = total_ink.data[row + x]
+                mean_ink = mean_ink + iv
+                cnt = cnt + 1.0f32
+                if iv > 0.05f32 {
+                    let j = (row + x) * 3u64
+                    tr_acc = tr_acc + avg_tint.data[j] * iv
+                    tg_acc = tg_acc + avg_tint.data[j + 1u64] * iv
+                    tb_acc = tb_acc + avg_tint.data[j + 2u64] * iv
+                }
+            }
+        }
+        let carry = if cnt > 0.0f32 { (mean_ink / cnt) * 0.45f32 } else { 0.0f32 }
+        let cr = if mean_ink > 1e-4f32 { tr_acc / mean_ink } else { 0.25f32 }
+        let cg = if mean_ink > 1e-4f32 { tg_acc / mean_ink } else { 0.25f32 }
+        let cb = if mean_ink > 1e-4f32 { tb_acc / mean_ink } else { 0.25f32 }
+
+        for y in 0..h {
+            let row = y * w
+            let row_ink = 0.0f32
+            let row_w = 0.0f32
+            let rr = 0.0f32
+            let rg = 0.0f32
+            let rb = 0.0f32
+            for x in x0..=x1 {
+                let iv = total_ink.data[row + x]
+                row_ink = row_ink + iv
+                row_w = row_w + 1.0f32
+                if iv > 0.05f32 {
+                    let j = (row + x) * 3u64
+                    rr = rr + avg_tint.data[j] * iv
+                    rg = rg + avg_tint.data[j + 1u64] * iv
+                    rb = rb + avg_tint.data[j + 2u64] * iv
+                }
+            }
+            let avg_row = if row_w > 0.0f32 { row_ink / row_w } else { 0.0f32 }
+            let pickup = 0.045f32 * avg_row
+            carry = carry * decay + pickup
+            if row_ink > 1e-4f32 {
+                cr = lerp_f32(cr, rr / row_ink, 0.15f32)
+                cg = lerp_f32(cg, rg / row_ink, 0.15f32)
+                cb = lerp_f32(cb, rb / row_ink, 0.15f32)
+            }
+            let tread = (0.5f32 + 0.5f32 * (TAU_F32 * y.to_f32() / pitch).cos()).pow(1.6f32)
+            for x in x0..=x1 {
+                let u = (x.to_f32() - cx).abs() / half_w
+                if u >= 1.35f32 { continue }
+                // Double-rib rubber wheel profile
+                let rib = (-((u - 0.55f32) * 3.2f32) * ((u - 0.55f32) * 3.2f32)).exp() + 0.55f32 * (-(u * 2.8f32) * (u * 2.8f32)).exp()
+                let amt = clamp_f32(carry * strength * 0.085f32 * tread * rib, 0.0f32, 0.16f32)
+                if amt > 1e-4f32 {
+                    let j = (row + x) * 3u64
+                    sheet_lin.data[j] = sheet_lin.data[j] * (1.0f32 - amt * (1.0f32 - cr))
+                    sheet_lin.data[j + 1u64] = sheet_lin.data[j + 1u64] * (1.0f32 - amt * (1.0f32 - cg))
+                    sheet_lin.data[j + 2u64] = sheet_lin.data[j + 2u64] * (1.0f32 - amt * (1.0f32 - cb))
+                }
+            }
+        }
+    }
+}
+
+/// Dedicated multi-drum Risograph process renderer.
+pub fn render_riso(
+    mut sheet_lin: RgbImg,
+    art: RgbImg,
+    p: PressParams,
+    ppmm: f32,
+    dpi: f32,
+    seed: i64,
+) needs { std.tasks.Tasks } {
+    let w = sheet_lin.w
+    let h = sheet_lin.h
+    let n = w * h
+    let rs = p.riso
+    if rs.drums.is_empty() { return }
+    let rng = rng_for(seed, "riso")
+    let um2px = ppmm * 1e-3f32
+
+    let plates = separate_riso_drums(art, rs.drums)
+    let total_ink = GrayImg.zeros(w, h)
+    let tint_sum = RgbImg.zeros(w, h)
+    let om = clamp_f32(rs.overprint_multiply, 0.0f32, 1.0f32)
+
+    for di in 0..rs.drums.len() {
+        let drum = rs.drums[di]
+        let scr = if ascii_lower(rs.screening) == "grain" {
+            screen_riso_grain(plates[di], drum.lpi, drum.angle, drum.grain, dpi, mut rng)
+        } else {
+            screen_plate(
+                plates[di], rs.screening, drum.lpi, drum.angle, "round", dpi, ppmm,
+                35.0f32, 8.0f32, 0.02f32, 0.04f32, 0.06f32, 0.05f32, 0.0f32, seed, drum.name
+            )
+        }
+        let shifted = shift_gray_par(scr, drum.misregistration_um[0] * um2px, drum.misregistration_um[1] * um2px, .Nearest)
+        let dv = smooth_noise(h, w, max_f32(28.0f32 * ppmm, 3.0f32), 1.0f32, 1.0f32, mut rng)
+        let ig = smooth_noise(h, w, max_f32(0.09f32 * ppmm, 0.5f32), 1.0f32, 1.0f32, mut rng)
+        let lut = InkTransmittanceLut.from_srgb(drum.color)
+        let base_t = ink_transmittance_rgb(drum.color)
+        let sh_v: [f32] = shifted.data.view_of()
+        let dv_v: [f32] = dv.data.view_of()
+        let ig_v: [f32] = ig.data.view_of()
+        let ddens = drum.density
+        let rig = rs.ink_grain
+        let iom = 1.0f32 - om
+        let pchunk = max_u64(4096u64, (n / 16u64) + 1u64)
+
+        std.tasks.par_for_chunks_mut(mut sheet_lin.data, pchunk * 3u64) { ci, mut chunk =>
+            let base_px = ci * pchunk
+            let np = chunk.len() / 3u64
+            for k in 0..np {
+                let i = base_px + k
+                let cv = clamp_f32(sh_v[i], 0.0f32, 1.0f32)
+                if cv <= 1e-5f32 { continue }
+                let d = clamp_f32(ddens * (1.0f32 + 0.08f32 * dv_v[i]) * (1.0f32 + rig * ig_v[i]), 0.1f32, 3.0f32)
+                let t = lut.eval(d)
+                let j = k * 3u64
+                let icv = 1.0f32 - cv
+                let p0 = chunk[j]
+                chunk[j] = om * (p0 * (1.0f32 - cv * (1.0f32 - t[0]))) + iom * (p0 * icv + t[0] * cv)
+                let p1 = chunk[j + 1u64]
+                chunk[j + 1u64] = om * (p1 * (1.0f32 - cv * (1.0f32 - t[1]))) + iom * (p1 * icv + t[1] * cv)
+                let p2 = chunk[j + 2u64]
+                chunk[j + 2u64] = om * (p2 * (1.0f32 - cv * (1.0f32 - t[2]))) + iom * (p2 * icv + t[2] * cv)
+            }
+        }
+        if rs.smudge > 1e-4f32 || rs.roller_marks > 1e-4f32 {
+            let tchunk = max_u64(8192u64, (n / 16u64) + 1u64)
+            std.tasks.par_for_chunks_mut(mut total_ink.data, tchunk) { ci, mut chunk =>
+                let base = ci * tchunk
+                for k in 0..chunk.len() {
+                    let cv = clamp_f32(sh_v[base + k], 0.0f32, 1.0f32)
+                    if cv > 1e-5f32 { chunk[k] = chunk[k] + cv }
+                }
+            }
+            std.tasks.par_for_chunks_mut(mut tint_sum.data, pchunk * 3u64) { ci, mut chunk =>
+                let base_px = ci * pchunk
+                let np = chunk.len() / 3u64
+                for k in 0..np {
+                    let cv = clamp_f32(sh_v[base_px + k], 0.0f32, 1.0f32)
+                    if cv > 1e-5f32 {
+                        let j = k * 3u64
+                        chunk[j] = chunk[j] + base_t[0] * cv
+                        chunk[j + 1u64] = chunk[j + 1u64] + base_t[1] * cv
+                        chunk[j + 2u64] = chunk[j + 2u64] + base_t[2] * cv
+                    }
+                }
+            }
+        }
+    }
+
+    // Normalize ink-weighted average tint (parallel)
+    if rs.smudge > 1e-4f32 || rs.roller_marks > 1e-4f32 {
+        let ti_v: [f32] = total_ink.data.view_of()
+        let pchunk = max_u64(4096u64, (n / 16u64) + 1u64)
+        std.tasks.par_for_chunks_mut(mut tint_sum.data, pchunk * 3u64) { ci, mut chunk =>
+            let base_px = ci * pchunk
+            let np = chunk.len() / 3u64
+            for k in 0..np {
+                let ti = ti_v[base_px + k]
+                if ti > 1e-4f32 {
+                    let inv = 1.0f32 / ti
+                    let j = k * 3u64
+                    chunk[j] = chunk[j] * inv
+                    chunk[j + 1u64] = chunk[j + 1u64] * inv
+                    chunk[j + 2u64] = chunk[j + 2u64] * inv
+                }
+            }
+        }
+    }
+
+    if rs.smudge > 1e-4f32 {
+        apply_soy_smudge(mut sheet_lin, total_ink, tint_sum, rs.smudge, ppmm, mut rng)
+    }
+    if rs.roller_marks > 1e-4f32 {
+        apply_roller_marks(mut sheet_lin, total_ink, tint_sum, rs.roller_marks, ppmm)
+    }
+}

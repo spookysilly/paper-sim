@@ -1,0 +1,982 @@
+namespace papel
+
+// ============================================================================
+// Papel CLI — All 8 Subcommands (`render`, `sweep`, `score`, `presets`,
+// `primitives`, `runs`, `fonts`, `sim-layers`)
+// ============================================================================
+
+pub const PAPEL_VERSION: str = "0.1.0"
+
+priv fn print_out(s: str) needs { std.sys.Stdio } {
+    let bytes = std.bytes.of_str(s)
+    try { std.sys.Stdio.write_out(bytes)? } catch { _ => () }
+}
+
+priv fn println_out(s: str) needs { std.sys.Stdio } {
+    print_out("$s\n")
+}
+
+priv fn read_stdin_text() -> str needs { std.sys.Stdio } fails { PapelError } {
+    let buf = std.bytes.Bytes.new()
+    loop {
+        let got = try { std.sys.Stdio.read_in(mut buf)? } catch { e => fail err("stdin read failed: $e") }
+        if got == 0u64 { break }
+    }
+    try { buf.to_str()? } catch { _ => fail err("stdin is not valid UTF-8") }
+}
+
+priv fn tool_meta_dyn() -> DynVal {
+    let t = DynVal.empty_map()
+    t.map_insert("name", .Str("papel"))
+    t.map_insert("version", .Str(PAPEL_VERSION))
+    t
+}
+
+priv fn emit_json_target(target: str, payload: DynVal) needs { std.sys.Fs, std.sys.Stdio } fails { PapelError } {
+    let text = payload.to_json(true)
+    if target == "-" {
+        println_out(text)
+    } else {
+        write_text_file(target, "$text\n")?
+    }
+}
+
+priv fn default_json_for_image(out_img: str) -> str {
+    let dot: Option<u64> = .None
+    let b: [u8] = out_img
+    for i in 0..b.len() {
+        if b[i] == 46u8 { dot = .Some(i) }
+    }
+    match dot {
+        .Some(i) if i > 0u64 => "${out_img[0..i]}.json"
+        _ => "$out_img.json"
+    }
+}
+
+priv fn print_root_help() needs { std.sys.Stdio } {
+    println_out("papel $PAPEL_VERSION — Pure-Blood physical print simulator, typesetter, and realism scorer\n")
+    println_out("USAGE:")
+    println_out("  papel <COMMAND> [OPTIONS]\n")
+    println_out("COMMANDS:")
+    println_out("  render      Render artwork or a YAML spec through a preset or recipe")
+    println_out("  sweep       Render a 1D/2D parameter grid into a contact sheet")
+    println_out("  score       Compare an image's print statistics against a calibrated preset")
+    println_out("  presets     list | show <name> | export-recipe <name>")
+    println_out("  primitives  List composable pipeline stages (--json for agents)")
+    println_out("  runs        list | latest | show <id> | path | clean")
+    println_out("  fonts       list | check | fetch | export <dir>")
+    println_out("  sim-layers  Render a pre-exported layers directory")
+}
+
+pub fn run_cli() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+    let args = std.os.args()
+    if args.is_empty() || args[0] == "-h" || args[0] == "--help" {
+        print_root_help()
+        return 0u8
+    }
+    if args[0] == "-V" || args[0] == "--version" {
+        println_out("papel $PAPEL_VERSION")
+        return 0u8
+    }
+    let cmd = args[0].clone()
+    let rest: Vec<str> = []
+    for i in 1..args.len() { rest.push(args[i].clone()) }
+
+    try {
+        if cmd == "render" { cmd_render(rest)?; return 0u8 }
+        if cmd == "sweep" { cmd_sweep(rest)?; return 0u8 }
+        if cmd == "score" { cmd_score(rest)?; return 0u8 }
+        if cmd == "presets" { cmd_presets(rest)?; return 0u8 }
+        if cmd == "primitives" { cmd_primitives(rest); return 0u8 }
+        if cmd == "runs" { cmd_runs(rest)?; return 0u8 }
+        if cmd == "fonts" {
+            let code = cmd_fonts(rest)?
+            return code
+        }
+        if cmd == "sim-layers" { cmd_sim_layers(rest)?; return 0u8 }
+        fail err("unknown command '$cmd' (run `papel --help`)")
+    } catch {
+        PapelError { msg } => {
+            std.sys.Stdio.eprintln("error: $msg")
+            1u8
+        }
+    }
+}
+
+priv fn next_arg(args: [str], mut i: u64, flag: str) -> str fails { PapelError } {
+    if i + 1u64 >= args.len() {
+        fail err("flag '$flag' requires a value")
+    }
+    i = i + 1u64
+    args[i].clone()
+}
+
+// ============================================================================
+// `papel presets`
+// ============================================================================
+
+priv fn cmd_presets(args: [str]) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { PapelError } {
+    if args.is_empty() || args[0] == "-h" || args[0] == "--help" {
+        println_out("Usage: papel presets <list|show|export-recipe> [OPTIONS]")
+        return
+    }
+    let sub = args[0]
+    if sub == "list" {
+        let as_json = false
+        for i in 1..args.len() {
+            if args[i] == "--json" { as_json = true }
+        }
+        let all = list_presets()?
+        if as_json {
+            let seq: Vec<DynVal> = []
+            for info in all {
+                let m = DynVal.empty_map()
+                m.map_insert("name", .Str(info.name.clone()))
+                m.map_insert("category", .Str(info.category.clone()))
+                let al: Vec<DynVal> = []
+                for a in info.aliases { al.push(.Str(a.clone())) }
+                m.map_insert("aliases", .Seq(al))
+                m.map_insert("path", .Str(info.path.clone()))
+                m.map_insert("type_path", match info.type_path { .Some(p) => .Str(p.clone()), .None => .Null })
+                m.map_insert("has_type", .Bool(info.type_path.is_some()))
+                m.map_insert("description", .Str(info.description.clone()))
+                m.map_insert("usable", .Bool(info.usable))
+                seq.push(move m)
+            }
+            println_out(DynVal.Seq(seq).to_json(true))
+        } else {
+            for info in all {
+                let tag = if info.usable { "" } else { " [experimental]" }
+                println_out("${info.name} (${info.category})$tag — ${info.description}")
+            }
+        }
+        return
+    }
+    if sub == "show" {
+        if args.len() < 2u64 { fail err("usage: papel presets show <NAME> [--json|--yaml]") }
+        let name = args[1]
+        let as_json = false
+        let as_yaml = false
+        for i in 2..args.len() {
+            if args[i] == "--json" { as_json = true }
+            if args[i] == "--yaml" { as_yaml = true }
+        }
+        if as_json && as_yaml { fail err("--json and --yaml cannot be used together") }
+        let prm = load_preset(name)?
+        let out = DynVal.empty_map()
+        out.map_insert("name", .Str(prm.name.clone()))
+        let al: Vec<DynVal> = []
+        for a in prm.aliases { al.push(.Str(a.clone())) }
+        out.map_insert("aliases", .Seq(al))
+        out.map_insert("print", prm.to_dyn())
+        if as_json {
+            println_out(out.to_json(true))
+        } else {
+            print_out(out.to_yaml())
+        }
+        return
+    }
+    if sub == "export-recipe" {
+        if args.len() < 2u64 { fail err("usage: papel presets export-recipe <NAME> [--json]") }
+        let name = args[1]
+        let as_json = false
+        for i in 2..args.len() {
+            if args[i] == "--json" { as_json = true }
+        }
+        let prm = load_preset(name)?
+        let rec = export_preset_to_recipe(prm)
+        if as_json {
+            println_out(rec.to_dyn().to_json(true))
+        } else {
+            print_out(rec.to_dyn().to_yaml())
+        }
+        return
+    }
+    fail err("unknown `presets` subcommand '$sub'")
+}
+
+// ============================================================================
+// `papel primitives`
+// ============================================================================
+
+priv fn cmd_primitives(args: [str]) needs { std.sys.Stdio } {
+    let as_json = false
+    for a in args { if a == "--json" { as_json = true } }
+    if as_json {
+        println_out(primitive_catalog_dyn().to_json(true))
+    } else {
+        print_out(format_primitives_text())
+    }
+}
+
+// ============================================================================
+// `papel render`
+// ============================================================================
+
+priv fn cmd_render(args: [str]) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { PapelError } {
+    let t_total = std.perf.now_ns()
+    let preset_opt: Option<str> = .None
+    let recipe_opt: Option<str> = .None
+    let spec_opt: Option<str> = .None
+    let artwork_opt: Option<str> = .None
+    let appends: Vec<str> = []
+    let sets: Vec<str> = []
+    let inks_opt: Option<str> = .None
+    let paper_opt: Option<str> = .None
+    let kd_opt: Option<f32> = .None
+    let is_block = false
+    let is_page = false
+    let is_preview = false
+    let max_px: u64 = 900u64
+    let seed_opt: Option<i64> = .None
+    let dpi_opt: Option<f32> = .None
+    let slot_opt: Option<str> = .None
+    let no_realism = false
+    let quality: u8 = 92u8
+    let out_opt: Option<str> = .None
+    let json_opt: Option<str> = .None
+    let runs_dir_opt: Option<str> = .None
+    let session_opt: Option<str> = .None
+    let tag_opt: Option<str> = .None
+
+    let i: u64 = 0u64
+    while i < args.len() {
+        let a = args[i]
+        if a == "-h" || a == "--help" {
+            println_out("Usage: papel render (--preset NAME | --recipe PATH|-) (--spec YAML | --artwork IMG) [OPTIONS]")
+            return
+        } else if a == "--preset" { preset_opt = .Some(next_arg(args, mut i, a)?) }
+        else if a == "--recipe" { recipe_opt = .Some(next_arg(args, mut i, a)?) }
+        else if a == "--spec" { spec_opt = .Some(next_arg(args, mut i, a)?) }
+        else if a == "--artwork" { artwork_opt = .Some(next_arg(args, mut i, a)?) }
+        else if a == "--append" { appends.push(next_arg(args, mut i, a)?) }
+        else if a == "--set" { sets.push(next_arg(args, mut i, a)?) }
+        else if a == "--inks" { inks_opt = .Some(next_arg(args, mut i, a)?) }
+        else if a == "--paper" { paper_opt = .Some(next_arg(args, mut i, a)?) }
+        else if a == "--kd" { kd_opt = .Some(parse_f64_str(next_arg(args, mut i, a)?)?.to_f32()) }
+        else if a == "--block" { is_block = true }
+        else if a == "--page" { is_page = true }
+        else if a == "--preview" { is_preview = true }
+        else if a == "--max-px" { max_px = parse_u64_str(next_arg(args, mut i, a)?)? }
+        else if a == "--seed" { seed_opt = .Some(parse_i64_str(next_arg(args, mut i, a)?)?) }
+        else if a == "--dpi" { dpi_opt = .Some(parse_f64_str(next_arg(args, mut i, a)?)?.to_f32()) }
+        else if a == "--slot" { slot_opt = .Some(next_arg(args, mut i, a)?) }
+        else if a == "--no-realism" || a == "--no-score" { no_realism = true }
+        else if a == "--quality" { quality = clamp_u64(parse_u64_str(next_arg(args, mut i, a)?)?, 1u64, 100u64).to_u8() }
+        else if a == "-o" || a == "--output" || a == "--out" { out_opt = .Some(next_arg(args, mut i, a)?) }
+        else if a == "--json" {
+            if i + 1u64 < args.len() && !args[i + 1u64].starts_with("-") {
+                i = i + 1u64
+                json_opt = .Some(args[i].clone())
+            } else {
+                json_opt = .Some("-")
+            }
+        }
+        else if a == "--runs-dir" { runs_dir_opt = .Some(next_arg(args, mut i, a)?) }
+        else if a == "--session" { session_opt = .Some(next_arg(args, mut i, a)?) }
+        else if a == "--tag" { tag_opt = .Some(next_arg(args, mut i, a)?) }
+        else { fail err("unknown render flag '$a'") }
+        i = i + 1u64
+    }
+
+    if preset_opt.is_some() == recipe_opt.is_some() {
+        fail err("specify exactly one of --preset or --recipe")
+    }
+    if spec_opt.is_some() == artwork_opt.is_some() {
+        fail err("specify exactly one of --spec or --artwork")
+    }
+    if is_block && is_page { fail err("--block and --page are mutually exclusive") }
+
+    let appended_steps: Vec<PipelineStep> = []
+    for raw_st in appends { appended_steps.push(parse_step_str(raw_st)?) }
+
+    // Prepare artwork
+    let t_set = std.perf.now_ns()
+    let mode_str = if is_preview { "preview" } else if is_block { "block" } else { "page" }
+    let layout_mode = if is_block { "block" } else { "page" }
+    let ink_cov_out: Option<Vec<(str, f64)>> = .None
+    let run_name = ""
+    let run_seed: i64 = seed_opt ?? 0i64
+    let prm_opt: Option<PressParams> = .None
+    let rec_opt: Option<Recipe> = .None
+
+    if preset_opt is .Some(pname) {
+        let prm = load_preset(pname)?
+        for kv in sets { apply_set(mut prm, kv)? }
+        if seed_opt is .Some(sd) { prm.page.seed = sd }
+        if paper_opt is .Some(pc) { prm.paper.color = parse_color_spec(pc)? }
+        if kd_opt is .Some(kd) {
+            let cur = prm.press.ink_density.get("K") ?? 1.0f32
+            prm.press.ink_density.insert("K", cur * kd)
+        }
+        run_name = prm.name.clone()
+        run_seed = prm.page.seed
+        prm_opt = .Some(prm)
+    } else if recipe_opt is .Some(rpath) {
+        if inks_opt.is_some() || paper_opt.is_some() || kd_opt.is_some() {
+            fail err("--inks, --paper, and --kd require --preset (not --recipe)")
+        }
+        let rtext = if rpath == "-" { read_stdin_text()? } else { read_text_file(rpath)? }
+        let rec = parse_recipe_str(rtext)?
+        if seed_opt is .Some(sd) { rec.seed = sd }
+        for st in appended_steps { rec.steps.push(st.clone()) }
+        run_name = rec.name.clone()
+        run_seed = rec.seed
+        rec_opt = .Some(rec)
+    }
+
+    let gen_page = if inks_opt is .Some(ink_spec) {
+        let .Some(ap) = artwork_opt else { fail err("--inks requires --artwork") }
+        let inks = parse_inks_spec(ink_spec)?
+        let (rgb, alpha) = load_rgba_image(ap)?
+        let eff_dpi = dpi_opt ?? 300.0f32
+        let unmixed = unmix_artwork_rgb(rgb, alpha, inks, eff_dpi)
+        ink_cov_out = .Some(unmixed.ink_coverage)
+        if prm_opt is .Some(prm) {
+            let updated = prm.clone()
+            updated.press.process = if inks.len() <= 2u64 { "spot" } else { "process" }
+            prm_opt = .Some(updated)
+        }
+        GeneratedPage {
+            artwork: unmixed.artwork,
+            slot: "artwork",
+            ad_rect: .Some([0i32, 0i32, rgb.w.to_i32(), rgb.h.to_i32()]),
+        }
+    } else if artwork_opt is .Some(ap) {
+        let eff_dpi = dpi_opt ?? (match prm_opt { .Some(p) => p.page.dpi, .None => 300.0f32 })
+        generate_direct_artwork(ap, eff_dpi, run_name, run_seed)?
+    } else {
+        let .Some(sp_path) = spec_opt else { fail err("missing --spec") }
+        let sp = load_spec(sp_path)?
+        let tp_target = match prm_opt {
+            .Some(p) => p.name.clone()
+            .None => match rec_opt {
+                .Some(r) => match r.type_preset { .Some(tp) => tp.clone(), .None => "literary-weekly-1960-bw" }
+                .None => "literary-weekly-1960-bw"
+            }
+        }
+        generate_artwork(tp_target, .Some(sp), .None, layout_mode, run_seed, dpi_opt, slot_opt)?
+    }
+    let set_s = elapsed_ms(t_set) / 1000.0
+
+    // Compute render scale (preview scales long side to max_px)
+    let scale = if is_preview {
+        let long = max_u64(gen_page.artwork.size_px.0, gen_page.artwork.size_px.1).to_f32()
+        if long > max_px.to_f32() { max_px.to_f32() / long } else { 1.0f32 }
+    } else {
+        1.0f32
+    }
+
+    let t_print = std.perf.now_ns()
+    let (rendered, info) = match prm_opt {
+        .Some(prm) => render_preset_with_steps(gen_page.artwork, prm, appended_steps, scale, is_block)?
+        .None => match rec_opt {
+            .Some(rec) => render_recipe(gen_page.artwork, rec, scale, is_block)?
+            .None => fail err("internal: missing preset and recipe")
+        }
+    }
+    let print_s = elapsed_ms(t_print) / 1000.0
+
+    // Optional realism scoring
+    let t_real = std.perf.now_ns()
+    let realism_opt: Option<RealismReport> = if !no_realism && appended_steps.is_empty() {
+        match prm_opt {
+            .Some(prm) => {
+                if !prm.refstats_paths().is_empty() {
+                    .Some(score_image(rendered, prm, .Some(info.dpi.to_f64()))?)
+                } else {
+                    .None
+                }
+            }
+            .None => .None
+        }
+    } else {
+        .None
+    }
+    let real_s = elapsed_ms(t_real) / 1000.0
+
+    // Output destination (explicit -o or managed runs store bundle)
+    let target_label = match spec_opt {
+        .Some(p) => file_stem(p)
+        .None => match artwork_opt { .Some(p) => file_stem(p), .None => "output" }
+    }
+    let bundle_opt: Option<AllocatedBundle> = .None
+    let img_out = match out_opt {
+        .Some(o) => o
+        .None => {
+            let rdir = resolve_runs_dir(runs_dir_opt)
+            let b = allocate_bundle(rdir, run_name, target_label, "render.jpg")?
+            let p = b.image_path.clone()
+            bundle_opt = .Some(b)
+            p
+        }
+    }
+    save_rgb_image(rendered, img_out, quality)?
+    let abs_img = try { std.sys.Fs.resolve(img_out)? } catch { _ => img_out.clone() }
+    let total_ms = elapsed_ms(t_total)
+
+    // Build JSON report
+    let rep = DynVal.empty_map()
+    rep.map_insert("tool", tool_meta_dyn())
+    rep.map_insert("command", .Str("render"))
+    rep.map_insert("image", .Str(abs_img.clone()))
+    rep.map_insert("preset", .Str(run_name.clone()))
+    rep.map_insert("mode", .Str(mode_str))
+    rep.map_insert("seed", .Int(run_seed))
+
+    let pg_m = DynVal.empty_map()
+    pg_m.map_insert("size_px", .Seq([.Int(gen_page.artwork.size_px.0.to_i64()), .Int(gen_page.artwork.size_px.1.to_i64())]))
+    pg_m.map_insert("dpi", .Float(info.dpi.to_f64()))
+    pg_m.map_insert("image_px", .Seq([.Int(rendered.w.to_i64()), .Int(rendered.h.to_i64())]))
+    pg_m.map_insert("slot", .Str(gen_page.slot.clone()))
+    pg_m.map_insert("ad_rect", match gen_page.ad_rect {
+        .Some(r) => .Seq([.Int(r[0].to_i64()), .Int(r[1].to_i64()), .Int(r[2].to_i64()), .Int(r[3].to_i64())])
+        .None => .Null
+    })
+    rep.map_insert("page", move pg_m)
+
+    let tm = DynVal.empty_map()
+    info.timings_ms.for_each { k, v => tm.map_insert(k.clone(), .Float(v)) }
+    rep.map_insert("timings_ms", move tm)
+
+    let ts = DynVal.empty_map()
+    ts.map_insert("set", .Float(set_s))
+    ts.map_insert("print", .Float(print_s))
+    ts.map_insert("realism", .Float(real_s))
+    ts.map_insert("total", .Float(total_ms / 1000.0))
+    rep.map_insert("timings_s", move ts)
+
+    rep.map_insert("realism", match realism_opt { .Some(rr) => rr.to_dyn(), .None => .Null })
+    if ink_cov_out is .Some(covs) {
+        let cm = DynVal.empty_map()
+        for pair in covs { cm.map_insert(pair.0.clone(), .Float(pair.1)) }
+        rep.map_insert("ink_coverage", move cm)
+    }
+
+    let json_dest = match json_opt {
+        .Some(j) => j
+        .None => match bundle_opt {
+            .Some(b) => b.json_path.clone()
+            .None => default_json_for_image(img_out)
+        }
+    }
+
+    if bundle_opt is .Some(b) {
+        let sess = resolve_session(session_opt)
+        rep.map_insert("run_id", .Str(b.run_id.clone()))
+        rep.map_insert("run_dir", .Str(b.run_dir.clone()))
+        rep.map_insert("session", match sess { .Some(s) => .Str(s.clone()), .None => .Null })
+        rep.map_insert("tag", match tag_opt { .Some(t) => .Str(t.clone()), .None => .Null })
+        rep.map_insert("created_at", .Str(b.created_at.clone()))
+        rep.map_insert("json", if json_dest == "-" { .Null } else { .Str(b.json_path.clone()) })
+
+        let input_src: Option<str> = match spec_opt { .Some(s) => .Some(s.clone()), .None => artwork_opt.clone() }
+        let rec = RunRecord {
+            run_id: b.run_id.clone(),
+            created_at: b.created_at.clone(),
+            created_epoch_s: b.created_epoch_s,
+            command: "render",
+            preset: run_name.clone(),
+            input: input_src,
+            session: sess,
+            tag: tag_opt.clone(),
+            run_dir: b.run_dir.clone(),
+            image: abs_img.clone(),
+            json: if json_dest == "-" { .None } else { .Some(b.json_path.clone()) },
+            loupes: [],
+            realism_score: match realism_opt { .Some(rr) => .Some(rr.score), .None => .None },
+            duration_ms: total_ms,
+        }
+        append_index(resolve_runs_dir(runs_dir_opt), rec)?
+    }
+
+    emit_json_target(json_dest, rep)?
+    if json_dest != "-" {
+        println_out("rendered $abs_img (${rendered.w}x${rendered.h}, ${total_ms.round().to_i64()} ms)")
+    }
+}
+
+// ============================================================================
+// `papel score`
+// ============================================================================
+
+priv fn cmd_score(args: [str]) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { PapelError } {
+    let img_opt: Option<str> = .None
+    let preset_opt: Option<str> = .None
+    let dpi_opt: Option<f64> = .None
+    let json_opt: Option<str> = .None
+
+    let i: u64 = 0u64
+    while i < args.len() {
+        let a = args[i]
+        if a == "--image" { img_opt = .Some(next_arg(args, mut i, a)?) }
+        else if a == "--preset" { preset_opt = .Some(next_arg(args, mut i, a)?) }
+        else if a == "--dpi" { dpi_opt = .Some(parse_f64_str(next_arg(args, mut i, a)?)?) }
+        else if a == "--json" {
+            if i + 1u64 < args.len() && !args[i + 1u64].starts_with("-") {
+                i = i + 1u64
+                json_opt = .Some(args[i].clone())
+            } else {
+                json_opt = .Some("-")
+            }
+        } else if !a.starts_with("-") && img_opt is .None {
+            img_opt = .Some(a.clone())
+        } else { fail err("unknown score flag '$a'") }
+        i = i + 1u64
+    }
+    let .Some(img_path) = img_opt else { fail err("`papel score` requires --image <PATH>") }
+    let .Some(pname) = preset_opt else { fail err("`papel score` requires --preset <NAME>") }
+    let prm = load_preset(pname)?
+    let img = load_rgb_image(img_path)?
+    let rep = score_image(img, prm, dpi_opt)?
+
+    let out = rep.to_dyn()
+    out.map_insert("tool", tool_meta_dyn())
+    out.map_insert("command", .Str("score"))
+    out.map_insert("image", .Str(img_path.clone()))
+    out.map_insert("preset", .Str(prm.name.clone()))
+    out.map_insert("size_px", .Seq([.Int(img.w.to_i64()), .Int(img.h.to_i64())]))
+    out.map_insert("dpi", match dpi_opt { .Some(d) => .Float(d), .None => .Null })
+
+    match json_opt {
+        .Some(target) => emit_json_target(target, out)?
+        .None => {
+            println_out("preset: ${prm.name}")
+            println_out("realism score: ${rep.score} (raw: ${rep.score_raw}, refs: ${rep.n_refs})")
+            for w in rep.warnings { println_out("  warning: $w") }
+        }
+    }
+}
+
+// ============================================================================
+// `papel sweep` (1D / 2D parameter grid contact sheet)
+// ============================================================================
+
+priv struct SweepAxis {
+    param: str
+    path: str
+    values: Vec<str>
+}
+
+priv fn parse_sweep_axis(raw: str) -> SweepAxis fails { PapelError } {
+    let eq = try { raw.find("=")? } catch { _ => fail err("invalid --param '$raw' (expected key=spec)") }
+    let raw_key = raw[0..eq].trim()
+    let spec = raw[eq + 1u64..raw.len()].trim()
+    let path = normalize_set_key(raw_key)
+    let values: Vec<str> = []
+
+    if spec == "*" {
+        if path == "press.process" { values = ["bw", "spot", "process"] }
+        else if path == "press.screening" { values = ["am", "fm"] }
+        else if path == "press.dot_shape" { values = ["round", "elliptical", "square", "line"] }
+        else if path == "press.starvation_dir" { values = ["x", "y"] }
+        else if path == "scan.gutter" { values = ["none", "left", "right"] }
+        else if path == "riso.screening" { values = ["grain", "am", "fm"] }
+        else if path == "thermal.dither" { values = ["atkinson", "floyd-steinberg", "bayer"] }
+        else { fail err("wildcard '*' not supported for parameter '$path'") }
+    } else if spec.contains(":") && !spec.contains(",") {
+        let parts = spec.split(":")
+        if parts.len() != 3u64 { fail err("linspace sweep expected start:stop:count, got '$spec'") }
+        let start = parse_f64_str(parts[0].trim())?
+        let stop = parse_f64_str(parts[1].trim())?
+        let count = parse_u64_str(parts[2].trim())?
+        if count < 2u64 { fail err("sweep linspace count must be >= 2") }
+        for k in 0..count {
+            let t = k.to_f64() / (count - 1u64).to_f64()
+            let v = start + t * (stop - start)
+            values.push("$v")
+        }
+    } else {
+        for p in spec.split(",") {
+            let t = p.trim()
+            if !t.is_empty() { values.push(t) }
+        }
+    }
+    if values.is_empty() { fail err("empty sweep values for '$raw'") }
+    SweepAxis { param: raw_key, path, values }
+}
+
+priv fn cmd_sweep(args: [str]) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { PapelError } {
+    let t_total = std.perf.now_ns()
+    let preset_opt: Option<str> = .None
+    let spec_opt: Option<str> = .None
+    let artwork_opt: Option<str> = .None
+    let raw_axes: Vec<str> = []
+    let sets: Vec<str> = []
+    let is_block = false
+    let max_px: u64 = 520u64
+    let seed_opt: Option<i64> = .None
+    let dpi_opt: Option<f32> = .None
+    let slot_opt: Option<str> = .None
+    let quality: u8 = 90u8
+    let out_opt: Option<str> = .None
+    let json_opt: Option<str> = .None
+    let runs_dir_opt: Option<str> = .None
+    let session_opt: Option<str> = .None
+    let tag_opt: Option<str> = .None
+
+    let i: u64 = 0u64
+    while i < args.len() {
+        let a = args[i]
+        if a == "--preset" { preset_opt = .Some(next_arg(args, mut i, a)?) }
+        else if a == "--spec" { spec_opt = .Some(next_arg(args, mut i, a)?) }
+        else if a == "--artwork" { artwork_opt = .Some(next_arg(args, mut i, a)?) }
+        else if a == "--param" { raw_axes.push(next_arg(args, mut i, a)?) }
+        else if a == "--set" { sets.push(next_arg(args, mut i, a)?) }
+        else if a == "--block" { is_block = true }
+        else if a == "--page" { is_block = false }
+        else if a == "--max-px" { max_px = parse_u64_str(next_arg(args, mut i, a)?)? }
+        else if a == "--seed" { seed_opt = .Some(parse_i64_str(next_arg(args, mut i, a)?)?) }
+        else if a == "--dpi" { dpi_opt = .Some(parse_f64_str(next_arg(args, mut i, a)?)?.to_f32()) }
+        else if a == "--slot" { slot_opt = .Some(next_arg(args, mut i, a)?) }
+        else if a == "--quality" { quality = clamp_u64(parse_u64_str(next_arg(args, mut i, a)?)?, 1u64, 100u64).to_u8() }
+        else if a == "-o" || a == "--output" || a == "--out" { out_opt = .Some(next_arg(args, mut i, a)?) }
+        else if a == "--json" {
+            if i + 1u64 < args.len() && !args[i + 1u64].starts_with("-") {
+                i = i + 1u64
+                json_opt = .Some(args[i].clone())
+            } else {
+                json_opt = .Some("-")
+            }
+        }
+        else if a == "--runs-dir" { runs_dir_opt = .Some(next_arg(args, mut i, a)?) }
+        else if a == "--session" { session_opt = .Some(next_arg(args, mut i, a)?) }
+        else if a == "--tag" { tag_opt = .Some(next_arg(args, mut i, a)?) }
+        else if a == "--full" || a == "--no-realism" || a == "--no-score" { () }
+        else if a == "--score-px" { let _ = next_arg(args, mut i, a)? }
+        else { fail err("unknown sweep flag '$a'") }
+        i = i + 1u64
+    }
+    let .Some(pname) = preset_opt else { fail err("`papel sweep` requires --preset <NAME>") }
+    if raw_axes.is_empty() || raw_axes.len() > 2u64 { fail err("`papel sweep` requires 1 or 2 --param axes") }
+    if spec_opt.is_some() == artwork_opt.is_some() { fail err("specify exactly one of --spec or --artwork") }
+
+    let base_prm = load_preset(pname)?
+    for kv in sets { apply_set(mut base_prm, kv)? }
+    if seed_opt is .Some(sd) { base_prm.page.seed = sd }
+
+    let axes: Vec<SweepAxis> = []
+    for ra in raw_axes { axes.push(parse_sweep_axis(ra)?) }
+
+    // Generate artwork once
+    let gen_page = if artwork_opt is .Some(ap) {
+        generate_direct_artwork(ap, dpi_opt ?? base_prm.page.dpi, base_prm.name, base_prm.page.seed)?
+    } else {
+        let .Some(sp_path) = spec_opt else { fail err("missing --spec") }
+        let sp = load_spec(sp_path)?
+        generate_artwork(base_prm.name, .Some(sp), .None, if is_block { "block" } else { "page" }, base_prm.page.seed, dpi_opt, slot_opt)?
+    }
+
+    let long_side = max_u64(gen_page.artwork.size_px.0, gen_page.artwork.size_px.1).to_f32()
+    let thumb_scale = min_f32(max_px.to_f32() / max_f32(long_side, 1.0f32), 1.0f32)
+    let nrows: u64 = if axes.len() == 2u64 { axes[1].values.len() } else { 1u64 }
+    let ncols = axes[0].values.len()
+
+    let cells_img: Vec<RgbImg> = []
+    let cells_lbl: Vec<str> = []
+    let cells_dyn: Vec<DynVal> = []
+
+    for ri in 0..nrows {
+        for ci in 0..ncols {
+            let p = base_prm.clone()
+            apply_set_kv(mut p, axes[0].path, axes[0].values[ci])?
+            let lbl = "${axes[0].param}=${axes[0].values[ci]}"
+            if axes.len() == 2u64 {
+                apply_set_kv(mut p, axes[1].path, axes[1].values[ri])?
+                lbl.push(" ${axes[1].param}=${axes[1].values[ri]}")
+            }
+            let t0 = std.perf.now_ns()
+            let (img, _) = render(gen_page.artwork, p, thumb_scale, is_block)?
+            let rms = elapsed_ms(t0)
+            let cid = if axes.len() == 2u64 { "r${ri}c${ci}" } else { "c${ci}" }
+            let cm = DynVal.empty_map()
+            cm.map_insert("id", .Str(cid))
+            cm.map_insert("row", .Int(ri.to_i64()))
+            cm.map_insert("col", .Int(ci.to_i64()))
+            cm.map_insert("render_ms", .Float(rms))
+            cells_dyn.push(move cm)
+            cells_img.push(move img)
+            cells_lbl.push(move lbl)
+        }
+    }
+
+    // Stitch contact sheet with cream background [244,241,234]/255 and 5x7 labels
+    let cw = cells_img[0].w
+    let ch = cells_img[0].h
+    let pad: u64 = 16u64
+    let hdr: u64 = 24u64
+    let sw = pad + ncols * (cw + pad)
+    let sh = pad + nrows * (ch + hdr + pad)
+    let sheet = RgbImg.filled(sw, sh, [244.0f32 / 255.0f32, 241.0f32 / 255.0f32, 234.0f32 / 255.0f32])
+
+    for ri in 0..nrows {
+        for ci in 0..ncols {
+            let idx = ri * ncols + ci
+            let ox = pad + ci * (cw + pad)
+            let oy = pad + ri * (ch + hdr + pad)
+            draw_bitmap_text_rgb(mut sheet, ox, oy + 4u64, cells_lbl[idx], 2u64, [0.12f32, 0.12f32, 0.12f32])
+            let cell = cells_img[idx]
+            for y in 0..cell.h {
+                for x in 0..cell.w {
+                    sheet.set(ox + x, oy + hdr + y, cell.get(x, y))
+                }
+            }
+        }
+    }
+
+    let out_path = match out_opt {
+        .Some(o) => o
+        .None => {
+            let rdir = resolve_runs_dir(runs_dir_opt)
+            let b = allocate_bundle(rdir, base_prm.name, "sweep", "sheet.jpg")?
+            let p = b.image_path.clone()
+            let rec = RunRecord {
+                run_id: b.run_id.clone(), created_at: b.created_at.clone(), created_epoch_s: b.created_epoch_s,
+                command: "sweep", preset: base_prm.name.clone(), input: spec_opt.clone(),
+                session: resolve_session(session_opt), tag: tag_opt.clone(),
+                run_dir: b.run_dir.clone(), image: p.clone(), json: .Some(b.json_path.clone()),
+                loupes: [], realism_score: .None, duration_ms: elapsed_ms(t_total),
+            }
+            append_index(rdir, rec)?
+            p
+        }
+    }
+    save_rgb_image(sheet, out_path, quality)?
+    let rep = DynVal.empty_map()
+    rep.map_insert("tool", tool_meta_dyn())
+    rep.map_insert("command", .Str("sweep"))
+    rep.map_insert("image", .Str(out_path.clone()))
+    rep.map_insert("preset", .Str(base_prm.name.clone()))
+    rep.map_insert("cells", .Seq(cells_dyn))
+    let json_dest = json_opt ?? default_json_for_image(out_path)
+    emit_json_target(json_dest, rep)?
+    if json_dest != "-" {
+        println_out("swept ${cells_img.len()} cells -> $out_path")
+    }
+}
+
+// ============================================================================
+// `papel runs`
+// ============================================================================
+
+priv fn cmd_runs(args: [str]) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { PapelError } {
+    let runs_dir_opt: Option<str> = .None
+    let pos: u64 = 0u64
+    while pos < args.len() && args[pos].starts_with("-") {
+        if args[pos] == "--runs-dir" {
+            runs_dir_opt = .Some(next_arg(args, mut pos, "--runs-dir")?)
+        } else {
+            break
+        }
+        pos = pos + 1u64
+    }
+    if pos >= args.len() { fail err("usage: papel runs <list|latest|show|path|clean>") }
+    let sub = args[pos]
+    let rdir = resolve_runs_dir(runs_dir_opt)
+
+    let as_json = false
+    let limit: u64 = 20u64
+    let f_preset: Option<str> = .None
+    let f_session: Option<str> = .None
+    let f_tag: Option<str> = .None
+    let keep_opt: Option<u64> = .None
+    let older_opt: Option<f64> = .None
+    let dry_run = false
+    let target_id: Option<str> = .None
+
+    let i = pos + 1u64
+    while i < args.len() {
+        let a = args[i]
+        if a == "--json" { as_json = true }
+        else if a == "--runs-dir" { rdir = resolve_runs_dir(.Some(next_arg(args, mut i, a)?)) }
+        else if a == "--limit" { limit = parse_u64_str(next_arg(args, mut i, a)?)? }
+        else if a == "--preset" { f_preset = .Some(next_arg(args, mut i, a)?) }
+        else if a == "--session" { f_session = .Some(next_arg(args, mut i, a)?) }
+        else if a == "--tag" { f_tag = .Some(next_arg(args, mut i, a)?) }
+        else if a == "--keep" { keep_opt = .Some(parse_u64_str(next_arg(args, mut i, a)?)?) }
+        else if a == "--older-than-days" { older_opt = .Some(parse_f64_str(next_arg(args, mut i, a)?)?) }
+        else if a == "--dry-run" { dry_run = true }
+        else if !a.starts_with("-") && target_id.is_none() { target_id = .Some(a.clone()) }
+        else { fail err("unknown runs flag '$a'") }
+        i = i + 1u64
+    }
+
+    if sub == "path" {
+        if as_json {
+            let m = DynVal.empty_map()
+            m.map_insert("runs_dir", .Str(rdir.clone()))
+            m.map_insert("index", .Str(index_path(rdir)))
+            println_out(m.to_json(true))
+        } else {
+            println_out(rdir)
+        }
+        return
+    }
+    if sub == "list" {
+        let runs = filter_runs(read_index(rdir), f_preset, f_session, f_tag)
+        let n = min_u64(runs.len(), limit)
+        if as_json {
+            let seq: Vec<DynVal> = []
+            for k in 0..n { seq.push(runs[k].to_dyn()) }
+            println_out(DynVal.Seq(seq).to_json(true))
+        } else {
+            for k in 0..n {
+                let r = runs[k]
+                println_out("${r.run_id}  ${r.created_at}  ${r.preset}  ${r.image}")
+            }
+        }
+        return
+    }
+    if sub == "latest" {
+        let runs = filter_runs(read_index(rdir), f_preset, f_session, f_tag)
+        if runs.is_empty() { fail err("no matching runs found in '$rdir'") }
+        if as_json {
+            println_out(runs[0].to_dyn().to_json(true))
+        } else {
+            println_out("${runs[0].run_id}  ${runs[0].image}")
+        }
+        return
+    }
+    if sub == "show" {
+        let .Some(q) = target_id else { fail err("usage: papel runs show <RUN_ID>") }
+        let rec = resolve_run(read_index(rdir), q)?
+        if rec.loupes.is_empty() { rec.loupes = discover_loupes(rec.run_dir) }
+        if as_json {
+            println_out(rec.to_dyn().to_json(true))
+        } else {
+            println_out("run_id: ${rec.run_id}\npreset: ${rec.preset}\nimage: ${rec.image}\ndir: ${rec.run_dir}")
+        }
+        return
+    }
+    if sub == "clean" {
+        let rep = clean_runs(rdir, keep_opt, older_opt, f_session, dry_run)?
+        if as_json {
+            let m = DynVal.empty_map()
+            m.map_insert("runs_dir", .Str(rep.runs_dir))
+            m.map_insert("dry_run", .Bool(rep.dry_run))
+            let rem: Vec<DynVal> = []
+            for x in rep.removed { rem.push(.Str(x.clone())) }
+            m.map_insert("removed", .Seq(rem))
+            m.map_insert("kept", .Int(rep.kept.to_i64()))
+            println_out(m.to_json(true))
+        } else {
+            println_out("removed ${rep.removed.len()} runs, kept ${rep.kept}")
+        }
+        return
+    }
+    fail err("unknown `runs` subcommand '$sub'")
+}
+
+// ============================================================================
+// `papel fonts`
+// ============================================================================
+
+priv fn cmd_fonts(args: [str]) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { PapelError } {
+    if args.is_empty() { fail err("usage: papel fonts <list|check|fetch|export>") }
+    let sub = args[0]
+    let as_json = false
+    let force = false
+    let dest_opt: Option<str> = .None
+    for i in 1..args.len() {
+        let a = args[i]
+        if a == "--json" { as_json = true }
+        else if a == "--force" { force = true }
+        else if !a.starts_with("-") && dest_opt.is_none() { dest_opt = .Some(a.clone()) }
+    }
+    if sub == "list" || sub == "check" {
+        let (rep, passed) = check_fonts_report()?
+        if as_json {
+            println_out(rep.to_json(true))
+        } else {
+            let ok = rep.get_i64_or("ok", 0i64)
+            let tot = rep.get_i64_or("total", 0i64)
+            let miss = rep.get_i64_or("missing", 0i64)
+            let mis = rep.get_i64_or("mismatch", 0i64)
+            println_out("fonts: $ok/$tot ok (missing: $miss, mismatch: $mis)")
+        }
+        if sub == "check" && !passed { return 1u8 }
+        return 0u8
+    }
+    if sub == "fetch" {
+        let rep = fetch_fonts_report(force)?
+        if as_json {
+            println_out(rep.to_json(true))
+        } else {
+            let dl = rep.get_i64_or("downloaded", 0i64)
+            let sk = rep.get_i64_or("skipped", 0i64)
+            println_out("fonts fetched: $dl downloaded, $sk already cached")
+        }
+        return 0u8
+    }
+    if sub == "export" {
+        let .Some(dest) = dest_opt else { fail err("usage: papel fonts export <DIR>") }
+        let n = export_fonts(dest)?
+        println_out("exported $n fonts to $dest")
+        return 0u8
+    }
+    fail err("unknown `fonts` subcommand '$sub'")
+}
+
+// ============================================================================
+// `papel sim-layers`
+// ============================================================================
+
+priv fn cmd_sim_layers(args: [str]) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { PapelError } {
+    let dir_opt: Option<str> = .None
+    let preset_opt: Option<str> = .None
+    let block_opt: Option<bool> = .None
+    let scale_opt: Option<f32> = .None
+    let max_px_opt: Option<u64> = .None
+    let seed_opt: Option<i64> = .None
+    let sets: Vec<str> = []
+    let quality: u8 = 92u8
+    let out_opt: Option<str> = .None
+    let json_opt: Option<str> = .None
+
+    let i: u64 = 0u64
+    while i < args.len() {
+        let a = args[i]
+        if a == "--layers-dir" { dir_opt = .Some(next_arg(args, mut i, a)?) }
+        else if a == "--preset" { preset_opt = .Some(next_arg(args, mut i, a)?) }
+        else if a == "--block" { block_opt = .Some(true) }
+        else if a == "--page" { block_opt = .Some(false) }
+        else if a == "--scale" { scale_opt = .Some(parse_f64_str(next_arg(args, mut i, a)?)?.to_f32()) }
+        else if a == "--max-px" { max_px_opt = .Some(parse_u64_str(next_arg(args, mut i, a)?)?) }
+        else if a == "--seed" { seed_opt = .Some(parse_i64_str(next_arg(args, mut i, a)?)?) }
+        else if a == "--set" { sets.push(next_arg(args, mut i, a)?) }
+        else if a == "--quality" { quality = clamp_u64(parse_u64_str(next_arg(args, mut i, a)?)?, 1u64, 100u64).to_u8() }
+        else if a == "-o" || a == "--output" { out_opt = .Some(next_arg(args, mut i, a)?) }
+        else if a == "--json" { json_opt = .Some(next_arg(args, mut i, a)?) }
+        else { fail err("unknown sim-layers flag '$a'") }
+        i = i + 1u64
+    }
+    let .Some(dir) = dir_opt else { fail err("`papel sim-layers` requires --layers-dir <DIR>") }
+    let .Some(out_path) = out_opt else { fail err("`papel sim-layers` requires -o <OUT>") }
+
+    let (art, m_preset, m_seed, m_block) = load_layers_dir(dir)?
+    let pname = preset_opt ?? (m_preset ?? "literary-weekly-1960-bw")
+    let prm = load_preset(pname)?
+    if m_seed is .Some(ms) { prm.page.seed = ms }
+    for kv in sets { apply_set(mut prm, kv)? }
+    if seed_opt is .Some(sd) { prm.page.seed = sd }
+    let blk = block_opt ?? (m_block ?? false)
+    let sc = match scale_opt {
+        .Some(s) => s
+        .None => match max_px_opt {
+            .Some(mp) => min_f32(mp.to_f32() / max_u64(art.size_px.0, art.size_px.1).to_f32(), 1.0f32)
+            .None => 1.0f32
+        }
+    }
+    let (img, info) = render(art, prm, sc, blk)?
+    save_rgb_image(img, out_path, quality)?
+    let rep = DynVal.empty_map()
+    rep.map_insert("command", .Str("sim-layers"))
+    rep.map_insert("image", .Str(out_path.clone()))
+    rep.map_insert("preset", .Str(prm.name))
+    rep.map_insert("block", .Bool(blk))
+    rep.map_insert("seed", .Int(prm.page.seed))
+    rep.map_insert("size_px", .Seq([.Int(img.w.to_i64()), .Int(img.h.to_i64())]))
+    rep.map_insert("dpi", .Float(info.dpi.to_f64()))
+    rep.map_insert("scale", .Float(sc.to_f64()))
+    emit_json_target(json_opt ?? default_json_for_image(out_path), rep)?
+}

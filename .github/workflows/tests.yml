@@ -5,26 +5,23 @@ on:
   pull_request:
 
 jobs:
-  rust:
-    runs-on: ubuntu-latest
+  blood:
+    runs-on: macos-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: rust
-      - name: Clippy
-        run: cargo clippy --all-targets --manifest-path rust/Cargo.toml -- -D warnings
-      - name: Unit & integration tests
-        run: cargo test --release --manifest-path rust/Cargo.toml
-      - name: Build release binary
-        run: cargo build --release --manifest-path rust/Cargo.toml
+      - name: Check workspace
+        run: blood check
+      - name: Run unit tests
+        run: blood test
+      - name: Build release binaries
+        run: |
+          mkdir -p target
+          blood build papel.main --release --opt 3 --lto thin -o target/papel
+          blood build papel_studio.main --release --opt 3 --lto thin -o target/papel-studio
       - name: CLI smoke tests
         run: |
-          ./rust/target/release/papel presets list
-          ./rust/target/release/papel primitives --json > /dev/null
-          ./rust/target/release/papel fonts list
-          ./rust/target/release/papel runs path
+          ./target/papel presets list
+          ./target/papel primitives --json > /dev/null
+          ./target/papel fonts list
+          ./target/papel runs path

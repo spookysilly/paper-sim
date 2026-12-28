@@ -1,0 +1,669 @@
+namespace papel_studio
+
+// ============================================================================
+// Live Print Render Engine, Source Loader & Runs Store Persistence
+// ============================================================================
+
+pub const PREVIEW_MAX_PX: u64 = 1000u64
+pub const LOUPE_CROP_PX: u64 = 520u64
+pub const THUMB_MAX_PX: u64 = 128u64
+priv const LOUPE_PAD_PX: u64 = 64u64
+priv const SAVE_JPEG_QUALITY: u8 = 92u8
+
+pub struct LoadedSource {
+    pub artwork: papel.PageArtwork
+    pub block: bool
+    pub seed: i64
+    pub input_path: Option<str>
+    pub is_fallback_render: bool
+    pub original_w: u64
+    pub original_h: u64
+    pub original_rgba: Vec<u8>
+    pub original_rgb: Option<papel.RgbImg>
+    pub saved_params: Option<papel.PressParams>
+    pub saved_recipe: Option<papel.Recipe>
+    pub saved_recipe_path: Option<str>
+    pub is_recipe_run: bool
+    pub saved_appended_steps: Vec<papel.PipelineStep>
+    pub slot: Option<str>
+}
+
+pub struct RenderedFrame {
+    pub w: u64
+    pub h: u64
+    pub rgba: Vec<u8>
+    pub full_w: u64
+    pub full_h: u64
+    pub duration_ms: f64
+    pub error: Option<str>
+}
+
+// ============================================================================
+// Pixel Conversion, Resizing & Loupe Cropping
+// ============================================================================
+
+priv fn f32_to_u8(v: f32) -> u8 {
+    if !v.is_finite() { return 0u8 }
+    let c = clamp_f32(v, 0.0f32, 1.0f32)
+    (c * 255.0f32 + 0.5f32).to_u8()
+}
+
+pub fn rgb_img_to_rgba8(img: papel.RgbImg) -> Vec<u8> {
+    let n = img.w * img.h
+    let out = Vec<u8>.with_capacity(n * 4u64)
+    for i in 0..n {
+        let base = i * 3u64
+        out.push(f32_to_u8(img.data[base]))
+        out.push(f32_to_u8(img.data[base + 1u64]))
+        out.push(f32_to_u8(img.data[base + 2u64]))
+        out.push(255u8)
+    }
+    out
+}
+
+pub fn resize_to_max_rgba(rgb: papel.RgbImg, max_px: u64) -> (u64, u64, Vec<u8>) {
+    if rgb.w == 0u64 || rgb.h == 0u64 { return (0u64, 0u64, []) }
+    let lim = if max_px < 1u64 { 1u64 } else { max_px }
+    let long = if rgb.w > rgb.h { rgb.w } else { rgb.h }
+    if long > lim {
+        let scale = lim.to_f32() / long.to_f32()
+        let nw = (rgb.w.to_f32() * scale).round().to_u64()
+        let nh = (rgb.h.to_f32() * scale).round().to_u64()
+        let nw2 = if nw < 1u64 { 1u64 } else { nw }
+        let nh2 = if nh < 1u64 { 1u64 } else { nh }
+        let resized = papel.resize_rgb_lanczos(rgb, nw2, nh2)
+        (resized.w, resized.h, rgb_img_to_rgba8(resized))
+    } else {
+        (rgb.w, rgb.h, rgb_img_to_rgba8(rgb))
+    }
+}
+
+pub fn load_thumbnail_rgba(path: str, max_px: u64) -> (u64, u64, Vec<u8>) needs { std.sys.Fs } fails { papel.PapelError } {
+    let rgb = papel.load_rgb_image(path)?
+    if rgb.w == 0u64 || rgb.h == 0u64 {
+        fail papel.err("image '$path' has zero dimensions")
+    }
+    resize_to_max_rgba(rgb, max_px)
+}
+
+pub fn compute_loupe_crop_rect(img_w: u64, img_h: u64, fx_in: f32, fy_in: f32, crop_px: u64) -> (u64, u64, u64, u64) {
+    if img_w == 0u64 || img_h == 0u64 { return (0u64, 0u64, 0u64, 0u64) }
+    let target = if crop_px < 1u64 { 1u64 } else { crop_px }
+    let cw = if target < img_w { target } else { img_w }
+    let ch = if target < img_h { target } else { img_h }
+    let fx = if fx_in.is_finite() { clamp_f32(fx_in, 0.0f32, 1.0f32) } else { 0.5f32 }
+    let fy = if fy_in.is_finite() { clamp_f32(fy_in, 0.0f32, 1.0f32) } else { 0.5f32 }
+    let cx = (fx * img_w.to_f32()).round().to_i64()
+    let cy = (fy * img_h.to_f32()).round().to_i64()
+    let max_x0 = (img_w - cw).to_i64()
+    let max_y0 = (img_h - ch).to_i64()
+    let raw_x0 = cx - (cw.to_i64() / 2i64)
+    let raw_y0 = cy - (ch.to_i64() / 2i64)
+    let x0 = if raw_x0 < 0i64 { 0u64 } else if raw_x0 > max_x0 { max_x0.to_u64() } else { raw_x0.to_u64() }
+    let y0 = if raw_y0 < 0i64 { 0u64 } else if raw_y0 > max_y0 { max_y0.to_u64() } else { raw_y0.to_u64() }
+    (x0, y0, cw, ch)
+}
+
+pub fn extract_rgba_rect(img: papel.RgbImg, x0: u64, y0: u64, cw: u64, ch: u64) -> Vec<u8> {
+    if cw == 0u64 || ch == 0u64 || img.w == 0u64 || img.h == 0u64 { return [] }
+    let out = Vec<u8>.with_capacity(cw * ch * 4u64)
+    for r in 0..ch {
+        let y = if y0 + r >= img.h { img.h - 1u64 } else { y0 + r }
+        let row_start = y * img.w * 3u64
+        for c in 0..cw {
+            let x = if x0 + c >= img.w { img.w - 1u64 } else { x0 + c }
+            let idx = row_start + x * 3u64
+            out.push(f32_to_u8(img.data[idx]))
+            out.push(f32_to_u8(img.data[idx + 1u64]))
+            out.push(f32_to_u8(img.data[idx + 2u64]))
+            out.push(255u8)
+        }
+    }
+    out
+}
+
+pub fn crop_loupe_rgba(img: papel.RgbImg, fx: f32, fy: f32, crop_px: u64) -> (u64, u64, Vec<u8>) {
+    let (x0, y0, cw, ch) = compute_loupe_crop_rect(img.w, img.h, fx, fy, crop_px)
+    if cw == 0u64 || ch == 0u64 { return (0u64, 0u64, []) }
+    (cw, ch, extract_rgba_rect(img, x0, y0, cw, ch))
+}
+
+// ============================================================================
+// Run Display Names & Timestamps
+// ============================================================================
+
+pub fn format_timestamp_short(created_at: str) -> str {
+    let t = created_at.trim()
+    let b: [u8] = t
+    if b.len() >= 16u64 && b[10u64] == 84u8 { // 'T'
+        return "${t[5..10]} ${t[11..16]}"
+    }
+    if t.len() > 16u64 { return t[0..16].clone() }
+    t
+}
+
+pub fn run_display_name(record: papel.RunRecord) -> str {
+    if record.input is .Some(inp) {
+        let stem = path_stem(inp)
+        let h = humanize_slug(stem)
+        if !h.is_empty() { return h }
+    }
+    if record.tag is .Some(tag) {
+        let h = humanize_slug(tag)
+        if !h.is_empty() { return h }
+    }
+    let hp = humanize_slug(record.preset)
+    if !hp.is_empty() { return hp }
+    if record.run_id.len() >= 8u64 { record.run_id[0..8].clone() } else { record.run_id.clone() }
+}
+
+priv fn path_stem(p: str) -> str {
+    let base = std.path.file_name(p) ?? p
+    let b: [u8] = base
+    let dot_idx: Option<u64> = .None
+    for i in 0..b.len() {
+        if b[i] == 46u8 { dot_idx = .Some(i) }
+    }
+    match dot_idx {
+        .Some(idx) => if idx > 0u64 { base[0..idx].clone() } else { base }
+        .None => base
+    }
+}
+
+// ============================================================================
+// Source Loading
+// ============================================================================
+
+pub fn fs_exists(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.exists(path)? } catch { _ => false }
+}
+
+priv fn resolve_existing_file(raw: str, base_dir: str) -> Option<str> needs { std.sys.Fs } {
+    let t = raw.trim()
+    if t.is_empty() { return .None }
+    if fs_exists(t) { return .Some(t) }
+    if !t.starts_with("/") {
+        let joined = std.path.join(base_dir, t)
+        if fs_exists(joined) { return .Some(joined) }
+    }
+    .None
+}
+
+priv fn generate_spec_artwork(
+    preset_name: str,
+    fallback_type: Option<str>,
+    sp: papel.Spec,
+    block: bool,
+    seed: i64,
+    layout_dpi: Option<f32>,
+    slot: Option<str>,
+) -> papel.GeneratedPage needs { std.sys.Env, std.sys.Fs, std.tasks.Tasks } fails { papel.PapelError } {
+    let mode = if block { "block" } else { "page" }
+    let has_tp = try { let _ = papel.load_type_preset(preset_name)?; true } catch { _ => false }
+    let target = if has_tp {
+        preset_name
+    } else {
+        match fallback_type {
+            .Some(ft) => if !ft.trim().is_empty() { ft } else { "literary-weekly-1960-bw" }
+            .None => "literary-weekly-1960-bw"
+        }
+    }
+    papel.generate_artwork(target, .Some(sp.clone()), .None, mode, seed, layout_dpi, slot)?
+}
+
+pub fn load_run_source(record: papel.RunRecord) -> LoadedSource needs { std.sys.Env, std.sys.Fs, std.tasks.Tasks } fails { papel.PapelError } {
+    let run_dir = record.run_dir
+    let sidecar_path = match record.json {
+        .Some(j) => j
+        .None => std.path.join(run_dir, "result.json")
+    }
+
+    let sidecar_doc: Option<papel.DynVal> = if fs_exists(sidecar_path) {
+        try {
+            let txt = papel.read_text_file(sidecar_path)?
+            .Some(papel.parse_yaml_val(txt)?)
+        } catch {
+            _ => .None
+        }
+    } else {
+        .None
+    }
+
+    let seed: i64 = 0i64
+    let block = false
+    let json_dpi: Option<f32> = .None
+    let json_slot: Option<str> = .None
+    let saved_params: Option<papel.PressParams> = .None
+    let saved_recipe: Option<papel.Recipe> = .None
+    let has_recipe_path = false
+    let saved_recipe_path: Option<str> = .None
+    let saved_appended_steps: Vec<papel.PipelineStep> = []
+    let json_spec_path: Option<str> = .None
+    let json_art_path: Option<str> = .None
+
+    if sidecar_doc is .Some(doc) {
+        seed = doc.get_i64_or("seed", 0i64)
+        let mode_s = doc.get_str_or("mode", "")
+        if papel.ascii_lower(mode_s) == "block" || doc.get_bool_or("block", false) {
+            block = true
+        }
+        if doc.get_view("page") is .Some(pg) {
+            let d = pg.get_f32_or("dpi", 0.0f32)
+            if d.is_finite() && d > 0.0f32 { json_dpi = .Some(d) }
+            let sl = pg.get_str_or("slot", "").trim()
+            if !sl.is_empty() { json_slot = .Some(sl) }
+        }
+        if doc.get_cloned("params") is .Some(pv) {
+            if pv is .Map(_) {
+                saved_params = .Some(papel.press_params_from_dyn(pv))
+            }
+        }
+        if doc.get_cloned("recipe") is .Some(rv) {
+            if rv is .Map(_) {
+                saved_recipe = try { .Some(papel.parse_recipe_dyn(rv)?) } catch { _ => .None }
+            }
+        }
+        if doc.get_view("recipe_path") is .Some(rpv) {
+            if !rpv.is_null() {
+                has_recipe_path = true
+                if rpv.as_str_owned() is .Some(s) {
+                    let t = s.trim()
+                    if !t.is_empty() {
+                        saved_recipe_path = .Some(resolve_existing_file(t, run_dir) ?? t)
+                    }
+                }
+            }
+        }
+        if doc.get_view("inputs") is .Some(inp) {
+            if inp.get_view("spec") is .Some(sv) {
+                if sv.as_str_owned() is .Some(s) {
+                    if !s.trim().is_empty() { json_spec_path = .Some(s.trim()) }
+                }
+            }
+            if inp.get_view("artwork") is .Some(av) {
+                if av.as_str_owned() is .Some(s) {
+                    if !s.trim().is_empty() { json_art_path = .Some(s.trim()) }
+                }
+            }
+            if saved_recipe_path is .None {
+                if inp.get_view("recipe") is .Some(rv) {
+                    if rv.as_str_owned() is .Some(s) {
+                        if !s.trim().is_empty() {
+                            saved_recipe_path = .Some(resolve_existing_file(s.trim(), run_dir) ?? s.trim())
+                        }
+                    }
+                }
+            }
+        }
+        if doc.get_view("appended_steps") is .Some(.Seq(arr)) {
+            for sv in arr {
+                if try { Option<papel.PipelineStep>.Some(papel.parse_step_dyn(sv.clone())?) } catch { _ => Option<papel.PipelineStep>.None } is .Some(st) {
+                    saved_appended_steps.push(st)
+                }
+            }
+        }
+    }
+
+    let candidate_input: Option<str> = .None
+    if record.input is .Some(p) { candidate_input = resolve_existing_file(p, run_dir) }
+    if candidate_input is .None {
+        if json_spec_path is .Some(p) { candidate_input = resolve_existing_file(p, run_dir) }
+    }
+    if candidate_input is .None {
+        if json_art_path is .Some(p) { candidate_input = resolve_existing_file(p, run_dir) }
+    }
+
+    let preset_params: Option<papel.PressParams> = try { .Some(papel.load_preset(record.preset)?) } catch { _ => .None }
+    let is_recipe_run = has_recipe_path || (saved_recipe is .Some(_) && preset_params is .None)
+
+    let eff_dpi = match json_dpi {
+        .Some(d) => d
+        .None => match preset_params {
+            .Some(p) => p.page.dpi
+            .None => match saved_recipe {
+                .Some(r) => if r.dpi > 0.0f32 { r.dpi } else { 300.0f32 }
+                .None => 300.0f32
+            }
+        }
+    }
+
+    // Load original rendered image for A/B Original toggle and fallback
+    let orig_rgb: Option<papel.RgbImg> = try { .Some(papel.load_rgb_image(record.image)?) } catch { _ => .None }
+    let orig_w: u64 = 0u64
+    let orig_h: u64 = 0u64
+    let orig_rgba: Vec<u8> = []
+    if orig_rgb is .Some(rgb) {
+        let (ow, oh, oa) = resize_to_max_rgba(rgb, PREVIEW_MAX_PX)
+        orig_w = ow
+        orig_h = oh
+        orig_rgba = move oa
+    }
+
+    // Reconstruct source artwork from original spec or artwork input
+    if candidate_input is .Some(inp_path) {
+        let rec_opt: Option<papel.GeneratedPage> = if is_spec_ext(inp_path) {
+            let fallback_tp: Option<str> = match preset_params {
+                .Some(p) => p.type_preset_name()
+                .None => match saved_recipe {
+                    .Some(r) => r.type_preset.clone()
+                    .None => .None
+                }
+            }
+            try {
+                let sp = papel.load_spec(inp_path)?
+                .Some(generate_spec_artwork(record.preset, fallback_tp, sp, block, seed, json_dpi, json_slot)?)
+            } catch {
+                _ => .None
+            }
+        } else {
+            try {
+                .Some(papel.generate_direct_artwork(inp_path, eff_dpi, record.preset, seed)?)
+            } catch {
+                _ => .None
+            }
+        }
+        if rec_opt is .Some(gen) {
+            return LoadedSource {
+                artwork: gen.artwork,
+                block,
+                seed,
+                input_path: .Some(inp_path.clone()),
+                is_fallback_render: false,
+                original_w: orig_w,
+                original_h: orig_h,
+                original_rgba: orig_rgba,
+                original_rgb: orig_rgb,
+                saved_params,
+                saved_recipe,
+                saved_recipe_path,
+                is_recipe_run,
+                saved_appended_steps,
+                slot: json_slot,
+            }
+        }
+    }
+
+    // Fallback: treat the rendered image itself as source artwork
+    match orig_rgb {
+        .Some(rgb) => {
+            let alpha = papel.GrayImg.filled(rgb.w, rgb.h, 1.0f32)
+            let art = papel.PageArtwork.from_color_image(rgb.clone(), alpha, eff_dpi)
+            LoadedSource {
+                artwork: art,
+                block,
+                seed,
+                input_path: candidate_input,
+                is_fallback_render: true,
+                original_w: orig_w,
+                original_h: orig_h,
+                original_rgba: orig_rgba,
+                original_rgb: .Some(rgb),
+                saved_params,
+                saved_recipe,
+                saved_recipe_path,
+                is_recipe_run,
+                saved_appended_steps,
+                slot: json_slot,
+            }
+        }
+        .None => fail papel.err("could not load artwork or image for run '${record.run_id}'")
+    }
+}
+
+// ============================================================================
+// Preview & 1:1 Loupe Synchronous Renderer
+// ============================================================================
+
+pub fn render_preview_sync(
+    src: LoadedSource,
+    session: ParamSession,
+    loupe: bool,
+    focus_x: f32,
+    focus_y: f32,
+) -> RenderedFrame needs { std.sys.Env, std.sys.Fs, std.tasks.Tasks } {
+    let t0 = std.perf.now_ns()
+    let full_w = src.artwork.size_px.0
+    let full_h = src.artwork.size_px.1
+    let appended = session.all_appended_steps()
+    let eff_recipe = session.effective_recipe()
+
+    let res = try {
+        if loupe {
+            let (cx0, cy0, cw, ch) = compute_loupe_crop_rect(full_w, full_h, focus_x, focus_y, LOUPE_CROP_PX)
+            let px0 = if cx0 > LOUPE_PAD_PX { cx0 - LOUPE_PAD_PX } else { 0u64 }
+            let py0 = if cy0 > LOUPE_PAD_PX { cy0 - LOUPE_PAD_PX } else { 0u64 }
+            let px1 = if cx0 + cw + LOUPE_PAD_PX < full_w { cx0 + cw + LOUPE_PAD_PX } else { full_w }
+            let py1 = if cy0 + ch + LOUPE_PAD_PX < full_h { cy0 + ch + LOUPE_PAD_PX } else { full_h }
+            let pw = if px1 > px0 { px1 - px0 } else { 1u64 }
+            let ph = if py1 > py0 { py1 - py0 } else { 1u64 }
+            let cropped = papel.crop_artwork(src.artwork, px0, py0, pw, ph)
+            let (rendered, _) = match eff_recipe {
+                .Some(rec) => papel.render_recipe(cropped, rec, 1.0f32, true)?
+                .None => papel.render_preset_with_steps(cropped, session.current, appended, 1.0f32, true)?
+            }
+            let inner_x = cx0 - px0
+            let inner_y = cy0 - py0
+            let rgba = extract_rgba_rect(rendered, inner_x, inner_y, cw, ch)
+            RenderedFrame {
+                w: cw,
+                h: ch,
+                rgba,
+                full_w,
+                full_h,
+                duration_ms: papel.elapsed_ms(t0),
+                error: .None,
+            }
+        } else {
+            let long = if full_w > full_h { full_w } else { full_h }
+            let scale = if long > PREVIEW_MAX_PX { PREVIEW_MAX_PX.to_f32() / long.to_f32() } else { 1.0f32 }
+            let (rendered, _) = match eff_recipe {
+                .Some(rec) => papel.render_recipe(src.artwork, rec, scale, src.block)?
+                .None => papel.render_preset_with_steps(src.artwork, session.current, appended, scale, src.block)?
+            }
+            let rgba = rgb_img_to_rgba8(rendered)
+            RenderedFrame {
+                w: rendered.w,
+                h: rendered.h,
+                rgba,
+                full_w,
+                full_h,
+                duration_ms: papel.elapsed_ms(t0),
+                error: .None,
+            }
+        }
+    } catch {
+        e => RenderedFrame {
+            w: 0u64,
+            h: 0u64,
+            rgba: [],
+            full_w,
+            full_h,
+            duration_ms: papel.elapsed_ms(t0),
+            error: .Some(e.msg),
+        }
+    }
+    res
+}
+
+// ============================================================================
+// Save Run & Generate Sample
+// ============================================================================
+
+pub fn save_run_bundle(
+    store_root: str,
+    src: LoadedSource,
+    session: ParamSession,
+    source_run_id: str,
+) -> papel.RunRecord needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.tasks.Tasks } fails { papel.PapelError } {
+    let t0 = std.perf.now_ns()
+    let appended = session.all_appended_steps()
+    let eff_recipe = session.effective_recipe()
+
+    let (rendered, info) = match eff_recipe {
+        .Some(rec) => papel.render_recipe(src.artwork, rec, 1.0f32, src.block)?
+        .None => papel.render_preset_with_steps(src.artwork, session.current, appended, 1.0f32, src.block)?
+    }
+
+    let target = match src.input_path {
+        .Some(p) => path_stem(p)
+        .None => "studio"
+    }
+    let bundle = papel.allocate_bundle(store_root, session.preset_name, target, "render.jpg")?
+    papel.save_rgb_image(rendered, bundle.image_path, SAVE_JPEG_QUALITY)?
+
+    let total_ms = papel.elapsed_ms(t0)
+    let rep = papel.DynVal.empty_map()
+    rep.map_insert("preset", .Str(session.preset_name.clone()))
+    rep.map_insert("seed", .Int(session.seed))
+    rep.map_insert("mode", .Str(if src.block { "block" } else { "page" }))
+    rep.map_insert("source_run_id", .Str(source_run_id.clone()))
+
+    let pg = papel.DynVal.empty_map()
+    pg.map_insert("dpi", .Float(info.dpi.to_f64()))
+    if src.slot is .Some(sl) { pg.map_insert("slot", .Str(sl.clone())) }
+    rep.map_insert("page", move pg)
+
+    let inps = papel.DynVal.empty_map()
+    if src.input_path is .Some(p) {
+        if is_spec_ext(p) { inps.map_insert("spec", .Str(p.clone())) }
+        else { inps.map_insert("artwork", .Str(p.clone())) }
+    }
+    if session.recipe_path is .Some(rp) {
+        inps.map_insert("recipe", .Str(rp.clone()))
+        rep.map_insert("recipe_path", .Str(rp.clone()))
+    }
+    rep.map_insert("inputs", move inps)
+
+    if eff_recipe is .Some(r) {
+        rep.map_insert("recipe", r.to_dyn())
+    }
+    if !appended.is_empty() {
+        let av: Vec<papel.DynVal> = []
+        for st in appended { av.push(st.to_dyn()) }
+        rep.map_insert("appended_steps", .Seq(av))
+    }
+    papel.write_text_file(bundle.json_path, rep.to_json(true))?
+
+    let rec = papel.RunRecord {
+        run_id: bundle.run_id,
+        created_at: bundle.created_at,
+        created_epoch_s: bundle.created_epoch_s,
+        command: "studio-save",
+        preset: session.preset_name.clone(),
+        input: src.input_path.clone(),
+        session: papel.resolve_session(.None),
+        tag: .Some("studio"),
+        run_dir: bundle.run_dir,
+        image: bundle.image_path,
+        json: .Some(bundle.json_path),
+        loupes: [],
+        realism_score: .None,
+        duration_ms: total_ms,
+    }
+    papel.append_index(store_root, rec.clone())?
+    rec
+}
+
+pub fn generate_sample_run(store_root: str) -> papel.RunRecord needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.tasks.Tasks } fails { papel.PapelError } {
+    let t0 = std.perf.now_ns()
+    let preset_name = "riso-pink-blue"
+    let params = papel.load_preset(preset_name)?
+    params.page.seed = 42i64
+
+    let spec_candidate = find_example_file("examples/specs/one-thing.yaml")
+    let art_candidate = find_example_file("examples/artwork/free-booklet.png")
+
+    let input_path: Option<str> = .None
+    let artwork = if spec_candidate is .Some(sp_path) {
+        input_path = .Some(sp_path.clone())
+        let sp = papel.load_spec(sp_path)?
+        let gen = generate_spec_artwork(preset_name, params.type_preset_name(), sp, false, 42i64, .None, .None)?
+        gen.artwork
+    } else if art_candidate is .Some(ap) {
+        input_path = .Some(ap.clone())
+        let gen = papel.generate_direct_artwork(ap, params.page.dpi, preset_name, 42i64)?
+        gen.artwork
+    } else {
+        make_synthetic_sample_artwork(params.page.dpi)
+    }
+
+    let (rendered, info) = papel.render(artwork, params, 1.0f32, false)?
+    let bundle = papel.allocate_bundle(store_root, preset_name, "sample", "render.jpg")?
+    papel.save_rgb_image(rendered, bundle.image_path, SAVE_JPEG_QUALITY)?
+    let total_ms = papel.elapsed_ms(t0)
+
+    let rep = papel.DynVal.empty_map()
+    rep.map_insert("preset", .Str(preset_name.clone()))
+    rep.map_insert("seed", .Int(42i64))
+    rep.map_insert("mode", .Str("page"))
+    let pg = papel.DynVal.empty_map()
+    pg.map_insert("dpi", .Float(info.dpi.to_f64()))
+    rep.map_insert("page", move pg)
+    let inps = papel.DynVal.empty_map()
+    if input_path is .Some(p) {
+        if is_spec_ext(p) { inps.map_insert("spec", .Str(p.clone())) }
+        else { inps.map_insert("artwork", .Str(p.clone())) }
+    }
+    rep.map_insert("inputs", move inps)
+    papel.write_text_file(bundle.json_path, rep.to_json(true))?
+
+    let rec = papel.RunRecord {
+        run_id: bundle.run_id,
+        created_at: bundle.created_at,
+        created_epoch_s: bundle.created_epoch_s,
+        command: "studio-sample",
+        preset: preset_name,
+        input: input_path,
+        session: papel.resolve_session(.None),
+        tag: .Some("sample"),
+        run_dir: bundle.run_dir,
+        image: bundle.image_path,
+        json: .Some(bundle.json_path),
+        loupes: [],
+        realism_score: .None,
+        duration_ms: total_ms,
+    }
+    papel.append_index(store_root, rec.clone())?
+    rec
+}
+
+priv fn find_example_file(rel: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    if fs_exists(rel) {
+        return .Some(try { std.sys.Fs.resolve(rel)? } catch { _ => rel })
+    }
+    let pdir = papel.presets_dir()
+    let parent_opt = try { Option<str>.Some(std.path.parent(pdir)?) } catch { _ => Option<str>.None }
+    if parent_opt is .Some(parent) {
+        let cand = std.path.join(parent, rel)
+        if fs_exists(cand) { return .Some(cand) }
+    }
+    .None
+}
+
+priv fn make_synthetic_sample_artwork(dpi: f32) -> papel.PageArtwork {
+    let w: u64 = 900u64
+    let h: u64 = 1200u64
+    let rgb = papel.RgbImg.filled(w, h, [0.98f32, 0.975f32, 0.96f32])
+    // Crisp geometric editorial poster sample
+    for y in 90u64..1110u64 {
+        for x in 90u64..810u64 {
+            let border = y < 102u64 || y >= 1098u64 || x < 102u64 || x >= 798u64
+            if border {
+                rgb.set(x, y, [0.10f32, 0.14f32, 0.42f32])
+            } else if y >= 170u64 && y < 440u64 && x >= 150u64 && x < 750u64 {
+                rgb.set(x, y, [0.92f32, 0.28f32, 0.46f32])
+            } else if y >= 500u64 && y < 780u64 {
+                let dx = x.to_f32() - 450.0f32
+                let dy = y.to_f32() - 640.0f32
+                if dx * dx + dy * dy < 130.0f32 * 130.0f32 {
+                    rgb.set(x, y, [0.12f32, 0.25f32, 0.65f32])
+                }
+            } else if y >= 850u64 && y < 1030u64 && x >= 150u64 && x < 750u64 {
+                if ((y - 850u64) / 28u64) % 2u64 == 0u64 && (y - 850u64) % 28u64 < 12u64 {
+                    rgb.set(x, y, [0.15f32, 0.15f32, 0.18f32])
+                }
+            }
+        }
+    }
+    papel.PageArtwork.from_color_image(rgb, papel.GrayImg.filled(w, h, 1.0f32), dpi)
+}

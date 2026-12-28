@@ -1,0 +1,437 @@
+namespace papel
+
+/// Per-page stochastic variation for full-page publication renders (paper stock tint, age,
+/// focus variation, speck spread, exposure, white balance, JPEG quality).
+pub fn page_variant(base: PressParams) -> PressParams {
+    let p = base.clone()
+    let has_var = !p.paper.stock_colors.is_empty()
+        || p.paper.age_variation > 1e-4f32
+        || p.paper.speck_page_spread > 1e-4f32
+        || p.scan.blur_jitter > 1e-4f32
+        || p.scan.lighting_jitter > 1e-4f32
+        || p.scan.exposure_jitter > 1e-4f32
+        || p.scan.wb_jitter > 1e-4f32
+        || !p.scan.jpeg_choices.is_empty()
+    if !has_var { return p }
+
+    let rng = Prng.from_u64(((p.page.seed * 7919i64 + 1013i64) & 0x7fffffffi64).to_u64())
+
+    if p.paper.stock_colors.len() >= 3u64 && p.paper.stock_spread > 1e-4f32 {
+        let n_cols = p.paper.stock_colors.len() / 3u64
+        let pick = rng.below(n_cols) * 3u64
+        let target = [p.paper.stock_colors[pick], p.paper.stock_colors[pick + 1u64], p.paper.stock_colors[pick + 2u64]]
+        let mix = clamp_f32(p.paper.stock_spread * rng.range_f32(0.3f32, 1.0f32), 0.0f32, 1.0f32)
+        p.paper.color = [
+            lerp_f32(p.paper.color[0], target[0], mix),
+            lerp_f32(p.paper.color[1], target[1], mix),
+            lerp_f32(p.paper.color[2], target[2], mix),
+        ]
+    }
+    if p.paper.age_variation > 1e-4f32 {
+        let a = p.paper.age_variation * rng.normal_f32() * 0.35f32
+        p.paper.toning = max_f32(p.paper.toning * (1.0f32 + a), 0.0f32)
+        p.paper.edge_yellowing = max_f32(p.paper.edge_yellowing * (1.0f32 + a), 0.0f32)
+        p.paper.mottle = max_f32(p.paper.mottle * (1.0f32 + 0.5f32 * a), 0.0f32)
+    }
+    if !p.scan.jpeg_choices.is_empty() {
+        let pick = rng.below(p.scan.jpeg_choices.len())
+        p.scan.jpeg_quality = clamp_u64(p.scan.jpeg_choices[pick].round().to_u64(), 0u64, 100u64).to_u8()
+    }
+    if p.paper.speck_page_spread > 1e-4f32 {
+        let s = p.paper.speck_page_spread.to_f64()
+        if rng.next_f64() < 0.3 * s {
+            p.paper.specks = 0.0f32
+        } else {
+            let mult = rng.gamma_f64(1.0 / max_f64(s, 0.05), s).to_f32()
+            p.paper.specks = p.paper.specks * clamp_f32(mult, 0.1f32, 4.0f32)
+        }
+    }
+    if p.scan.blur_jitter > 1e-4f32 {
+        let u = rng.next_f32().pow(1.5f32)
+        p.scan.blur_um = max_f32(p.scan.blur_um * (1.0f32 + p.scan.blur_jitter * (u - 0.35f32)), 0.0f32)
+    }
+    if p.scan.lighting_jitter > 1e-4f32 {
+        p.scan.lighting_falloff = max_f32(p.scan.lighting_falloff * (1.0f32 + p.scan.lighting_jitter * rng.normal_f32() * 0.4f32), 0.0f32)
+        p.scan.lighting_angle_deg = rng.range_f32(0.0f32, 360.0f32)
+    }
+    if p.scan.exposure_jitter > 1e-4f32 {
+        let g = clamp_f32(1.0f32 + p.scan.exposure_jitter * rng.normal_f32(), 0.85f32, 1.15f32)
+        p.scan.white_balance = [p.scan.white_balance[0] * g, p.scan.white_balance[1] * g, p.scan.white_balance[2] * g]
+    }
+    if p.scan.wb_jitter > 1e-4f32 || p.scan.wb_warm.abs() > 1e-4f32 {
+        let w = p.scan.wb_warm + p.scan.wb_jitter * rng.normal_f32()
+        p.scan.white_balance = [
+            p.scan.white_balance[0] * (1.0f32 + w),
+            p.scan.white_balance[1],
+            p.scan.white_balance[2] * (1.0f32 - w),
+        ]
+    }
+    p
+}
+
+/// Core 5-stage physical print simulation engine.
+pub fn render(
+    art: PageArtwork,
+    params: PressParams,
+    scale: f32,
+    block: bool,
+) -> (RgbImg, RenderInfo) needs { std.sys.Env, std.sys.Fs, std.tasks.Tasks } fails { PapelError } {
+    let t_total = std.perf.now_ns()
+    let timings = std.OrderedMap.new<str, f64>()
+    let notes: Vec<str> = []
+
+    let eff_params = if !block { page_variant(params) } else { params.clone() }
+    let eff_scale = clamp_f32(scale, 0.05f32, 4.0f32)
+    let w = max_u64((art.size_px.0.to_f32() * eff_scale).round().to_u64(), 1u64)
+    let h = max_u64((art.size_px.1.to_f32() * eff_scale).round().to_u64(), 1u64)
+    let dpi = art.dpi * eff_scale
+    let ppmm = dpi / 25.4f32
+    let seed = eff_params.page.seed
+
+    // Reverse plate (or synthetic mirrored reverse from K when full-page show_through > 0)
+    let rev_opt: Option<GrayImg> = match art.reverse {
+        .Some(r) => .Some(if r.w == w && r.h == h { r.clone() } else { resize_cov(r, w, h) })
+        .None => {
+            if !block && eff_params.paper.show_through > 1e-4f32 {
+                match art.line.get_view("K") {
+                    .Some(k) => {
+                        if k.any_nonzero() {
+                            let kr: GrayImg = if k.w == w && k.h == h { k.to_owned() } else { resize_cov(k, w, h) }
+                            .Some(make_synthetic_reverse(kr, seed))
+                        } else {
+                            .None
+                        }
+                    }
+                    _ => .None
+                }
+            } else {
+                .None
+            }
+        }
+    }
+
+    // Stage 1: Paper substrate
+    let t1 = std.perf.now_ns()
+    let paper_out = render_paper(h, w, ppmm, eff_params.paper, seed, rev_opt, block, true)
+    let sheet_lin = paper_out.img_lin
+    let relief = paper_out.relief
+    let post_tex = paper_out.post_tex
+    timings.insert("paper", elapsed_ms(t1))
+
+    // Custom physical process branch (riso / xerox / letterpress / thermal / cmyk)
+    if eff_params.has_custom_process() {
+        let t_proc = std.perf.now_ns()
+        let comp = composite_artwork_rgb(art, w, h, eff_scale, eff_params.press)
+        render_process(mut sheet_lin, comp, eff_params, ppmm, dpi, seed)
+        let pname = eff_params.active_process_name() ?? "process"
+        timings.insert(pname, elapsed_ms(t_proc))
+
+        let t_scan = std.perf.now_ns()
+        let final_rgb = scan_stage(sheet_lin, .Some(relief), post_tex, eff_params.scan, ppmm, eff_scale, seed, block)?
+        timings.insert("scan", elapsed_ms(t_scan))
+        timings.insert("total", elapsed_ms(t_total))
+        return (final_rgb, RenderInfo { size_px: (w, h), scale: eff_scale, dpi, timings_ms: timings, notes })
+    }
+
+    // Stage 2: Continuous-tone photo separation
+    let t2 = std.perf.now_ns()
+    let photo_maps = render_photos(art.photo, h, w, eff_scale, ppmm, eff_params.photo, eff_params.press, seed)
+    timings.insert("photo", elapsed_ms(t2))
+
+    // Stage 3: Type, line & spot tint physics
+    let t3 = std.perf.now_ns()
+    let merged_line = Map.new<str, GrayImg>()
+    let ink_keys = ["K", "C", "M", "Y", "S"]
+    for ink in ink_keys {
+        let ln_opt = art.line.get_view(ink)
+        let sp_opt = art.spot.get_view(ink)
+        match (ln_opt, sp_opt) {
+            (.Some(ln), .Some(sp)) => {
+                let a: GrayImg = if ln.w == w && ln.h == h { ln.to_owned() } else { resize_cov(ln, w, h) }
+                let b: GrayImg = if sp.w == w && sp.h == h { sp.to_owned() } else { resize_cov(sp, w, h) }
+                for i in 0..(w * h) { a.data[i] = max_f32(a.data[i], b.data[i]) }
+                merged_line.insert(ink.clone(), move a)
+            }
+            (.Some(ln), .None) => {
+                let a: GrayImg = if ln.w == w && ln.h == h { ln.to_owned() } else { resize_cov(ln, w, h) }
+                merged_line.insert(ink.clone(), move a)
+            }
+            (.None, .Some(sp)) => {
+                let b: GrayImg = if sp.w == w && sp.h == h { sp.to_owned() } else { resize_cov(sp, w, h) }
+                merged_line.insert(ink.clone(), move b)
+            }
+            (.None, .None) => ()
+        }
+    }
+
+    let tcov = Map.new<str, GrayImg>()
+    let tdens = Map.new<str, GrayImg>()
+    let tints = Map.new<str, GrayImg>()
+    for ink in ink_keys {
+        if merged_line.get_view(ink) is .Some(raw_l) {
+            if !raw_l.any_nonzero() { continue }
+            let (line_only, tint_only) = split_tints(raw_l, ppmm)
+            if line_only.any_nonzero() {
+                let (c_out, d_out) = ink_line(line_only, eff_params.typ, eff_params.press.ink_spread_um, ppmm, seed, ink)
+                tcov.insert(ink.clone(), move c_out)
+                tdens.insert(ink.clone(), move d_out)
+            }
+            if tint_only.any_nonzero() {
+                let t_out = treat_tints(tint_only, eff_params.typ, ppmm, seed)
+                tints.insert(ink.clone(), move t_out)
+            }
+        }
+    }
+    timings.insert("type", elapsed_ms(t3))
+
+    // Stage 4a: Halftone screening of photos + flat tints
+    let t4a = std.perf.now_ns()
+    let screened = Map.new<str, GrayImg>()
+    let pr = eff_params.press
+    let um2px = ppmm * 1e-3f32
+    for ink in ink_keys {
+        let pm_opt = photo_maps.get_view(ink)
+        let tn_opt = tints.get_view(ink)
+        if pm_opt.is_none() && tn_opt.is_none() { continue }
+        let comb = GrayImg.zeros(w, h)
+        if pm_opt is .Some(pm) {
+            for i in 0..(w * h) {
+                comb.data[i] = compensate_gain(pm.data[i], pr.dot_gain, 1.0f32)
+            }
+        }
+        if tn_opt is .Some(tn) {
+            for i in 0..(w * h) {
+                let ct = compensate_gain(tn.data[i], pr.dot_gain, pr.gain_compensation)
+                if ct > comb.data[i] { comb.data[i] = ct }
+            }
+        }
+        if !comb.any_nonzero() { continue }
+        for i in 0..(w * h) {
+            comb.data[i] = dot_gain_curve(comb.data[i], pr.dot_gain)
+        }
+        let ang = pr.angles.get(ink) ?? 45.0f32
+        let scr = screen_plate(
+            comb, pr.screening, pr.lpi, ang, pr.dot_shape, dpi, ppmm,
+            pr.fm_dot_um, pr.dot_roughness_um, pr.min_dot, pr.shadow_plug,
+            pr.dot_noise, pr.grid_drift, pr.scan_alias, seed, ink
+        )
+        if pr.dot_blur_um > 1e-2f32 {
+            scr = gaussian_filter_gray(scr, pr.dot_blur_um * um2px, .Nearest)
+        }
+        screened.insert(ink.clone(), move scr)
+    }
+    timings.insert("screen", elapsed_ms(t4a))
+
+    // Stage 4b: Merge type & screened plates and composite onto paper
+    let t4b = std.perf.now_ns()
+    let final_plates = Map.new<str, GrayImg>()
+    for ink in ink_keys {
+        let t_opt = tcov.get_view(ink)
+        let s_opt = screened.get_view(ink)
+        match (t_opt, s_opt) {
+            (.Some(tv), .Some(sv)) => {
+                let u = GrayImg.zeros(w, h)
+                for i in 0..(w * h) {
+                    u.data[i] = 1.0f32 - (1.0f32 - tv.data[i]) * (1.0f32 - sv.data[i])
+                }
+                final_plates.insert(ink.clone(), move u)
+            }
+            (.Some(tv), .None) => final_plates.insert(ink.clone(), tv.to_owned())
+            (.None, .Some(sv)) => final_plates.insert(ink.clone(), sv.to_owned())
+            (.None, .None) => ()
+        }
+    }
+    apply_inks(mut sheet_lin, final_plates, tdens, art.spot_colors, pr, ppmm, seed)
+    timings.insert("ink", elapsed_ms(t4b))
+
+    // Stage 5: Flatbed scanner optics
+    let t5 = std.perf.now_ns()
+    let final_rgb = scan_stage(sheet_lin, .Some(relief), post_tex, eff_params.scan, ppmm, eff_scale, seed, block)?
+    timings.insert("scan", elapsed_ms(t5))
+    timings.insert("total", elapsed_ms(t_total))
+
+    (final_rgb, RenderInfo { size_px: (w, h), scale: eff_scale, dpi, timings_ms: timings, notes })
+}
+
+priv fn make_synthetic_reverse(k: GrayImg, seed: i64) -> GrayImg {
+    let w = k.w
+    let h = k.h
+    let rng = rng_for(seed, "reverse")
+    let dx = (rng.range_f32(0.20f32, 0.45f32) * w.to_f32()).round().to_u64() % max_u64(w, 1u64)
+    let dy = (rng.range_f32(0.15f32, 0.40f32) * h.to_f32()).round().to_u64() % max_u64(h, 1u64)
+    let out = GrayImg.zeros(w, h)
+    for y in 0..h {
+        let sy = (y + dy) % h
+        let srow = sy * w
+        let drow = y * w
+        for x in 0..w {
+            let mx = w - 1u64 - x
+            let sx = (mx + dx) % w
+            out.data[drow + x] = k.data[srow + sx]
+        }
+    }
+    out
+}
+
+pub fn elapsed_ms(start_ns: u64) -> f64 {
+    let now = std.perf.now_ns()
+    if now >= start_ns { (now - start_ns).to_f64() / 1000000.0 } else { 0.0 }
+}
+
+/// Crop a `PageArtwork` to pixel rectangle `[x0, y0, cw, ch]` (used by Studio 1:1 Loupe).
+pub fn crop_artwork(art: PageArtwork, x0: u64, y0: u64, cw: u64, ch: u64) -> PageArtwork {
+    let aw = art.size_px.0
+    let ah = art.size_px.1
+    let cx0 = min_u64(x0, if aw > 0u64 { aw - 1u64 } else { 0u64 })
+    let cy0 = min_u64(y0, if ah > 0u64 { ah - 1u64 } else { 0u64 })
+    let w = min_u64(cw, aw - cx0)
+    let h = min_u64(ch, ah - cy0)
+
+    let line = Map.new<str, GrayImg>()
+    art.line.for_each { k, img =>
+        line.insert(k.clone(), crop_gray(img, cx0, cy0, w, h))
+    }
+    let spot = Map.new<str, GrayImg>()
+    art.spot.for_each { k, img =>
+        spot.insert(k.clone(), crop_gray(img, cx0, cy0, w, h))
+    }
+    let photos: Vec<PhotoItem> = []
+    let fx0 = cx0.to_f32()
+    let fy0 = cy0.to_f32()
+    let fx1 = (cx0 + w).to_f32()
+    let fy1 = (cy0 + h).to_f32()
+    for it in art.photo {
+        let px0 = it.box_px[0]
+        let py0 = it.box_px[1]
+        let px1 = px0 + it.box_px[2]
+        let py1 = py0 + it.box_px[3]
+        if px1 > fx0 && px0 < fx1 && py1 > fy0 && py0 < fy1 {
+            photos.push(PhotoItem {
+                image: it.image.clone(),
+                box_px: [px0 - fx0, py0 - fy0, it.box_px[2], it.box_px[3]],
+                ink: it.ink.clone(),
+                alpha: it.alpha.clone(),
+            })
+        }
+    }
+    let reverse: Option<GrayImg> = match art.reverse {
+        .Some(r) => .Some(crop_gray(r, cx0, cy0, w, h))
+        .None => .None
+    }
+    let source_rgb: Option<RgbImg> = match art.source_rgb {
+        .Some(s) => .Some(crop_rgb(s, cx0, cy0, w, h))
+        .None => .None
+    }
+    PageArtwork {
+        size_px: (w, h),
+        dpi: art.dpi,
+        name: art.name.clone(),
+        line,
+        photo: photos,
+        spot,
+        spot_colors: art.spot_colors.clone(),
+        reverse,
+        source_rgb,
+    }
+}
+
+pub fn crop_gray(src: GrayImg, x0: u64, y0: u64, w: u64, h: u64) -> GrayImg {
+    let out = GrayImg.zeros(w, h)
+    for y in 0..h {
+        let sy = min_u64(y0 + y, src.h - 1u64) * src.w
+        let dy = y * w
+        for x in 0..w {
+            let sx = min_u64(x0 + x, src.w - 1u64)
+            out.data[dy + x] = src.data[sy + sx]
+        }
+    }
+    out
+}
+
+pub fn crop_rgb(src: RgbImg, x0: u64, y0: u64, w: u64, h: u64) -> RgbImg {
+    let out = RgbImg.zeros(w, h)
+    for y in 0..h {
+        let sy = min_u64(y0 + y, src.h - 1u64)
+        for x in 0..w {
+            let sx = min_u64(x0 + x, src.w - 1u64)
+            out.set(x, y, src.get(sx, sy))
+        }
+    }
+    out
+}
+
+/// Load an exported layers directory (`manifest.json` + `.f32` planes + photo PNGs) for `sim-layers`.
+pub fn load_layers_dir(dir: str) -> (PageArtwork, Option<str>, Option<i64>, Option<bool>) needs { std.sys.Fs } fails { PapelError } {
+    let mpath = std.path.join(dir, "manifest.json")
+    let text = read_text_file(mpath)?
+    let d = parse_json_val(text)?
+    let sz = match d.get_view("size_px") {
+        .Some(.Seq(xs)) if xs.len() == 2u64 => (xs[0].as_u64() ?? 100u64, xs[1].as_u64() ?? 100u64)
+        _ => fail err("manifest.json missing size_px")
+    }
+    let w = sz.0
+    let h = sz.1
+    let dpi = d.get_f32_or("dpi", 300.0f32)
+    let art = PageArtwork.empty(w, h, dpi, d.get_str_or("name", "layers"))
+    if d.get_view("line") is .Some(.Map(lm)) {
+        let pairs: Vec<(str, str)> = []
+        lm.for_each { k, v =>
+            if v.as_str_owned() is .Some(rel) { pairs.push((k.clone(), rel)) }
+        }
+        for pair in pairs {
+            art.line.insert(pair.0.clone(), load_f32_gray(std.path.join(dir, pair.1), w, h)?)
+        }
+    }
+    if d.get_view("spot") is .Some(.Map(sm)) {
+        let pairs: Vec<(str, str)> = []
+        sm.for_each { k, v =>
+            if v.as_str_owned() is .Some(rel) { pairs.push((k.clone(), rel)) }
+        }
+        for pair in pairs {
+            art.spot.insert(pair.0.clone(), load_f32_gray(std.path.join(dir, pair.1), w, h)?)
+        }
+    }
+    if d.get_view("reverse") is .Some(rv) {
+        if rv.as_str_owned() is .Some(rel) {
+            art.reverse = .Some(load_f32_gray(std.path.join(dir, rel), w, h)?)
+        }
+    }
+    if d.get_view("photo") is .Some(.Seq(ps)) {
+        for pv in ps {
+            let f = pv.get_str_or("file", "")
+            if f.is_empty() { continue }
+            let (rgb, al) = load_rgba_image(std.path.join(dir, f))?
+            let bx = match pv.get_view("box_px") {
+                .Some(bv) => {
+                    let v = bv.as_vec_f32()
+                    if v.len() == 4u64 { [v[0], v[1], v[2], v[3]] } else { [0.0f32, 0.0f32, rgb.w.to_f32(), rgb.h.to_f32()] }
+                }
+                .None => [0.0f32, 0.0f32, rgb.w.to_f32(), rgb.h.to_f32()]
+            }
+            art.photo.push(PhotoItem {
+                image: rgb,
+                box_px: bx,
+                ink: match pv.get_view("ink") { .Some(iv) if !iv.is_null() => iv.as_str_owned(), _ => .None },
+                alpha: .Some(al),
+            })
+        }
+    }
+    let preset_opt: Option<str> = match d.get_view("preset") { .Some(v) => if !v.is_null() { v.as_str_owned() } else { .None }, .None => .None }
+    let seed_opt: Option<i64> = match d.get_view("seed") { .Some(v) => if !v.is_null() { v.as_i64() } else { .None }, .None => .None }
+    let block_opt: Option<bool> = match d.get_view("block") { .Some(v) => if !v.is_null() { v.as_bool() } else { .None }, .None => .None }
+    (art, preset_opt, seed_opt, block_opt)
+}
+
+test "end-to-end physical print engine across all processes" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let (rgb, alpha) = load_rgba_image("examples/artwork/free-booklet.png")?
+        let art = PageArtwork.from_color_image(rgb, alpha, 300.0f32)
+        let presets = ["riso-pink-blue", "cmyk-comic-1964", "letterpress-broadside", "xerox-zine-1982", "thermal-receipt", "literary-weekly-1960-bw"]
+        for pname in presets {
+            let prm = load_preset(pname)?
+            let (img, info) = render(art, prm, 0.20f32, true)?
+            assert img.w > 10u64 && img.h > 10u64
+            assert info.timings_ms.len() >= 2u64
+        }
+    }
+}

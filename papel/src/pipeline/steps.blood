@@ -1,0 +1,837 @@
+namespace papel
+
+// ============================================================================
+// Composable Print Pipeline AST & Recipe Serialization
+// ============================================================================
+
+pub struct Plate {
+    pub name: str
+    pub color: [f32; 3]
+    pub coverage: GrayImg
+    pub opacity: f32 = 1.0f32
+    pub density: f32 = 1.0f32
+    pub density_mod: Option<GrayImg> = .None
+    pub unscreened: bool = false
+}
+
+pub struct SheetState {
+    pub sheet_lin: RgbImg
+    pub artwork_rgb: RgbImg
+    pub plates: Vec<Plate>
+    pub relief_mask: Option<GrayImg>
+    pub sheet_relief: Option<GrayImg>
+    pub scanned_srgb: Option<RgbImg>
+    pub substrate_lin: Option<[f32; 3]>
+    pub dpi: f32
+    pub ppmm: f32
+    pub scale: f32
+    pub seed: i64
+    pub block: bool
+    pub notes: Vec<str>
+}
+
+pub struct Recipe {
+    pub name: str
+    pub description: str
+    pub type_preset: Option<str>
+    pub dpi: f32
+    pub seed: i64
+    pub steps: Vec<PipelineStep>
+}
+
+@derive(Copy)
+pub struct SubstrateStep {
+    pub color: [f32; 3] = [0.96f32, 0.94f32, 0.89f32]
+    pub yellowing: f32 = 0.04f32
+    pub edge_yellowing: f32 = 0.04f32
+    pub grain: f32 = 0.025f32
+    pub fibres: f32 = 0.25f32
+    pub mottle: f32 = 0.025f32
+    pub mottle_mm: f32 = 10.0f32
+    pub creases: u64 = 0u64
+    pub fold: f32 = 0.0f32
+    pub specks: f32 = 0.15f32
+    pub flecks: f32 = 0.04f32
+    pub hairs: f32 = 0.05f32
+    pub toning: f32 = 0.01f32
+    pub show_through: f32 = 0.0f32
+    pub edge_wear: f32 = 0.0f32
+}
+
+pub struct SpotDrumSpec {
+    pub name: str
+    pub color: [f32; 3]
+    pub density: f32 = 1.0f32
+}
+
+pub enum SeparateStep {
+    Cmyk {
+        ucr: f32,
+        gcr: f32,
+        black_start: f32,
+        keyline_k: bool,
+        ben_day: bool,
+        ink_colors: Map<str, [f32; 3]>,
+        ink_density: Map<str, f32>,
+    },
+    SpotDrums {
+        drums: Vec<SpotDrumSpec>,
+    },
+    Luminance {
+        name: str,
+        color: [f32; 3],
+        density: f32,
+        contrast: f32,
+        gamma: f32,
+        accent_color: Option<[f32; 3]>,
+        accent_name: str,
+    },
+}
+
+pub enum ScreenMethod {
+    AmHalftone {
+        lpi: f32,
+        dot_shape: str,
+        angle: Option<f32>,
+        angles: Map<str, f32>,
+        dot_gain: f32,
+        gain_compensation: f32,
+        dot_roughness_um: f32,
+        min_dot: f32,
+        shadow_plug: f32,
+    },
+    StochasticGrain {
+        grain: f32,
+        lpi: f32,
+    },
+    Dither {
+        algorithm: str,
+        dot_px: f32,
+        contrast: f32,
+    },
+    ThresholdCrush {
+        contrast: f32,
+        gamma: f32,
+        threshold: f32,
+        midtone_breakup: f32,
+    },
+    Flat {
+        threshold: Option<f32>,
+        softness: f32,
+    },
+}
+
+pub struct ScreenStep {
+    pub plates: Option<Vec<str>>
+    pub method: ScreenMethod
+}
+
+pub struct MisregisterSpec {
+    pub offset_um: Option<[f32; 2]>
+    pub offsets_um: Map<str, [f32; 2]>
+    pub jitter_um: f32 = 0.0f32
+}
+
+@derive(Copy)
+pub struct InkBleedSpec {
+    pub bleed_um: f32 = 24.0f32
+    pub fiber_wick: f32 = 0.25f32
+    pub edge_roughness_um: f32 = 4.0f32
+}
+
+@derive(Copy)
+pub struct SquashHaloSpec {
+    pub strength: f32 = 0.50f32
+    pub rim_width_um: f32 = 55.0f32
+}
+
+@derive(Copy)
+pub struct WoodgrainSpec {
+    pub strength: f32 = 0.35f32
+    pub min_area_px: f32 = 12.0f32
+    pub angle_deg: f32 = 0.0f32
+}
+
+pub struct InkLaySpec {
+    pub solid_mottle: f32 = 0.12f32
+    pub mottle_mm: f32 = 1.0f32
+    pub solid_density: f32 = 1.0f32
+    pub pinholes: f32 = 4.0f32
+    pub pinhole_clustering: f32 = 0.35f32
+    pub starvation: f32 = 0.0f32
+    pub starvation_dir: str
+}
+
+pub struct TransferStep {
+    pub plates: Option<Vec<str>>
+    pub misregister: Option<MisregisterSpec>
+    pub ink_bleed: Option<InkBleedSpec>
+    pub squash_halo: Option<SquashHaloSpec>
+    pub woodgrain: Option<WoodgrainSpec>
+    pub ink_lay: Option<InkLaySpec>
+}
+
+@derive(Copy)
+pub enum DepositMode {
+    Translucent {
+        overprint_multiply: f32,
+        ink_grain: f32,
+        trapping: f32,
+    },
+    DebossRelief {
+        depth: f32,
+        width_um: f32,
+        light_angle_deg: f32,
+        plate_pressure_var: f32,
+        pressure_mm: f32,
+    },
+}
+
+@derive(Copy)
+pub struct DepositStep {
+    pub clear_plates: bool = true
+    pub mode: DepositMode
+}
+
+@derive(Copy)
+pub struct RollerMarksFx {
+    pub strength: f32 = 0.35f32
+    pub smudge: f32 = 0.18f32
+}
+
+@derive(Copy)
+pub struct ThermalHeadFx {
+    pub heat_banding: f32 = 0.45f32
+    pub nozzle_streaks: f32 = 0.35f32
+    pub fade: f32 = 0.15f32
+    pub dot_px: f32 = 2.2f32
+}
+
+@derive(Copy)
+pub struct XeroxCopyFx {
+    pub generations: u64 = 2u64
+    pub contrast: f32 = 1.55f32
+    pub gamma: f32 = 1.05f32
+    pub threshold: f32 = 0.48f32
+    pub midtone_breakup: f32 = 0.38f32
+    pub toner_mottle: f32 = 0.20f32
+    pub speckle: f32 = 0.35f32
+    pub streaks: f32 = 0.28f32
+    pub border_shadow: f32 = 0.48f32
+    pub skew_per_gen_deg: f32 = 0.25f32
+    pub toner_color: [f32; 3] = [0.06f32, 0.06f32, 0.07f32]
+    pub color_ghost: f32 = 0.18f32
+    pub paper_color: [f32; 3] = [0.955f32, 0.952f32, 0.942f32]
+}
+
+@derive(Copy)
+pub struct DebossSheetFx {
+    pub depth: f32 = 0.75f32
+    pub light_angle_deg: f32 = 135.0f32
+    pub width_um: f32 = 165.0f32
+}
+
+@derive(Copy)
+pub struct ScanFx {
+    pub blur_um: f32 = 14.0f32
+    pub noise: f32 = 0.004f32
+    pub noise_px: f32 = 0.7f32
+    pub chroma_noise: f32 = 0.20f32
+    pub skew_deg: f32 = 0.0f32
+    pub lighting_falloff: f32 = 0.04f32
+    pub lighting_angle_deg: f32 = 30.0f32
+    pub edge_shade: f32 = 0.04f32
+    pub jpeg_quality: u8 = 0u8
+    pub grey: bool = false
+}
+
+@derive(Copy)
+pub struct SheetFxStep {
+    pub roller_marks: Option<RollerMarksFx> = .None
+    pub thermal_head: Option<ThermalHeadFx> = .None
+    pub xerox_copy: Option<XeroxCopyFx> = .None
+    pub deboss_sheet: Option<DebossSheetFx> = .None
+    pub scan: Option<ScanFx> = .None
+}
+
+pub enum PipelineStep {
+    Substrate(SubstrateStep),
+    Separate(SeparateStep),
+    Screen(ScreenStep),
+    Transfer(TransferStep),
+    Deposit(DepositStep),
+    SheetFx(SheetFxStep),
+    Flatten,
+}
+
+// ============================================================================
+// Parsing Recipes & Steps (with ergonomic shorthands)
+// ============================================================================
+
+pub fn parse_recipe_str(raw: str) -> Recipe fails { PapelError } {
+    let dyn = parse_yaml_val(raw)?
+    parse_recipe_dyn(dyn)?
+}
+
+pub fn parse_recipe_dyn(d: DynVal) -> Recipe fails { PapelError } {
+    let steps: Vec<PipelineStep> = []
+    if d.get_view("steps") is .Some(.Seq(xs)) {
+        for x in xs {
+            steps.push(parse_step_dyn(x)?)
+        }
+    }
+    if steps.is_empty() {
+        fail err("recipe must contain at least one step")
+    }
+    let tp: Option<str> = match d.get_view("type_preset") {
+        .Some(v) => if !v.is_null() { v.as_str_owned() } else { .None }
+        .None => .None
+    }
+    Recipe {
+        name: d.get_str_or("name", "untitled"),
+        description: d.get_str_or("description", ""),
+        type_preset: tp,
+        dpi: d.get_f32_or("dpi", 300.0f32),
+        seed: d.get_i64_or("seed", 0i64),
+        steps,
+    }
+}
+
+pub fn parse_step_str(raw: str) -> PipelineStep fails { PapelError } {
+    let dyn = parse_yaml_val(raw)?
+    parse_step_dyn(dyn)?
+}
+
+pub fn parse_step_dyn(v: DynVal) -> PipelineStep fails { PapelError } {
+    // Bare string shorthand
+    if v is .Str(s) {
+        let k = ascii_lower(s.trim())
+        if k == "flatten" { return .Flatten }
+        if k == "substrate" { return .Substrate(SubstrateStep {}) }
+        if k == "roller_marks" { return .SheetFx(SheetFxStep { roller_marks: .Some(RollerMarksFx {}) }) }
+        if k == "thermal_head" { return .SheetFx(SheetFxStep { thermal_head: .Some(ThermalHeadFx {}) }) }
+        if k == "xerox_copy" { return .SheetFx(SheetFxStep { xerox_copy: .Some(XeroxCopyFx {}) }) }
+        if k == "deboss_sheet" { return .SheetFx(SheetFxStep { deboss_sheet: .Some(DebossSheetFx {}) }) }
+        if k == "scan" { return .SheetFx(SheetFxStep { scan: .Some(ScanFx {}) }) }
+        fail err("unknown pipeline step shorthand '$s'")
+    }
+    if v.get_view("flatten").is_some() { return .Flatten }
+    if v.get_view("substrate") is .Some(sv) { return .Substrate(parse_substrate_step(sv)) }
+    if v.get_view("separate") is .Some(sv) { return .Separate(parse_separate_step(sv)?) }
+    if v.get_view("screen") is .Some(sv) { return .Screen(parse_screen_step(sv)?) }
+    if v.get_view("transfer") is .Some(sv) { return .Transfer(parse_transfer_step(sv)) }
+    if v.get_view("deposit") is .Some(sv) { return .Deposit(parse_deposit_step(sv)?) }
+    if v.get_view("sheet_fx") is .Some(sv) { return .SheetFx(parse_sheet_fx_step(sv)) }
+
+    // Top-level sheet_fx shorthand object: {"deboss_sheet": {...}} or {"xerox_copy": {...}}
+    if v.get_view("roller_marks").is_some() || v.get_view("thermal_head").is_some()
+        || v.get_view("xerox_copy").is_some() || v.get_view("deboss_sheet").is_some()
+        || v.get_view("scan").is_some() {
+        return .SheetFx(parse_sheet_fx_step(v))
+    }
+    // Top-level transfer shorthand object
+    if v.get_view("misregister").is_some() || v.get_view("ink_bleed").is_some()
+        || v.get_view("squash_halo").is_some() || v.get_view("woodgrain").is_some()
+        || v.get_view("ink_lay").is_some() {
+        return .Transfer(parse_transfer_step(v))
+    }
+    fail err("unrecognized pipeline step object")
+}
+
+priv fn parse_substrate_step(v: DynVal) -> SubstrateStep {
+    let s = SubstrateStep {}
+    if v.is_null() { return s }
+    s.color = v.get_rgb_or("color", s.color)
+    s.yellowing = v.get_f32_or("yellowing", s.yellowing)
+    s.edge_yellowing = v.get_f32_or("edge_yellowing", s.edge_yellowing)
+    s.grain = v.get_f32_or("grain", s.grain)
+    s.fibres = v.get_f32_or("fibres", s.fibres)
+    s.mottle = v.get_f32_or("mottle", s.mottle)
+    s.mottle_mm = v.get_f32_or("mottle_mm", s.mottle_mm)
+    s.creases = v.get_u64_or("creases", s.creases)
+    s.fold = v.get_f32_or("fold", s.fold)
+    s.specks = v.get_f32_or("specks", s.specks)
+    s.flecks = v.get_f32_or("flecks", s.flecks)
+    s.hairs = v.get_f32_or("hairs", s.hairs)
+    s.toning = v.get_f32_or("toning", s.toning)
+    s.show_through = v.get_f32_or("show_through", s.show_through)
+    s.edge_wear = v.get_f32_or("edge_wear", s.edge_wear)
+    s
+}
+
+priv fn parse_separate_step(v: DynVal) -> SeparateStep fails { PapelError } {
+    let mode = ascii_lower(v.get_str_or("mode", "cmyk"))
+    if mode == "cmyk" {
+        let cols = default_ink_colors()
+        if v.get_view("ink_colors") is .Some(.Map(m)) {
+            m.for_each { k, cv => if cv.as_rgb() is .Some(rgb) { cols.insert(k.clone(), rgb) } }
+        }
+        let dens = default_ink_density()
+        if v.get_view("ink_density") is .Some(.Map(m)) {
+            m.for_each { k, dv => if dv.as_f32() is .Some(f) { dens.insert(k.clone(), f) } }
+        }
+        return .Cmyk {
+            ucr: v.get_f32_or("ucr", 0.35f32),
+            gcr: v.get_f32_or("gcr", 0.0f32),
+            black_start: v.get_f32_or("black_start", 0.25f32),
+            keyline_k: v.get_bool_or("keyline_k", true),
+            ben_day: v.get_bool_or("ben_day", false),
+            ink_colors: cols,
+            ink_density: dens,
+        }
+    }
+    if mode == "spot_drums" {
+        let drums: Vec<SpotDrumSpec> = []
+        if v.get_view("drums") is .Some(.Seq(ds)) {
+            for d in ds {
+                drums.push(SpotDrumSpec {
+                    name: d.get_str_or("name", "drum"),
+                    color: d.get_rgb_or("color", [0.1f32, 0.1f32, 0.1f32]),
+                    density: d.get_f32_or("density", 1.0f32),
+                })
+            }
+        }
+        return .SpotDrums { drums }
+    }
+    if mode == "luminance" {
+        let acc: Option<[f32; 3]> = match v.get_view("accent_color") {
+            .Some(ac) => if ac.is_null() { .None } else { ac.as_rgb() }
+            .None => .None
+        }
+        return .Luminance {
+            name: v.get_str_or("name", "K"),
+            color: v.get_rgb_or("color", [0.08f32, 0.08f32, 0.08f32]),
+            density: v.get_f32_or("density", 1.0f32),
+            contrast: v.get_f32_or("contrast", 1.0f32),
+            gamma: v.get_f32_or("gamma", 1.0f32),
+            accent_color: acc,
+            accent_name: v.get_str_or("accent_name", "accent"),
+        }
+    }
+    fail err("unknown separate mode '$mode'")
+}
+
+priv fn parse_plates_filter(v: DynVal) -> Option<Vec<str>> {
+    match v.get_view("plates") {
+        .Some(pv) => {
+            if pv.is_null() { .None } else { .Some(pv.as_vec_str()) }
+        }
+        .None => .None
+    }
+}
+
+priv fn parse_screen_step(v: DynVal) -> ScreenStep fails { PapelError } {
+    let plates = parse_plates_filter(v)
+    let m = ascii_lower(v.get_str_or("method", "am_halftone"))
+    let method = if m == "am_halftone" {
+        let angles = default_angles()
+        if v.get_view("angles") is .Some(.Map(am)) {
+            am.for_each { k, av => if av.as_f32() is .Some(f) { angles.insert(k.clone(), f) } }
+        }
+        let ang_opt: Option<f32> = match v.get_view("angle") {
+            .Some(av) => av.as_f32()
+            .None => .None
+        }
+        ScreenMethod.AmHalftone {
+            lpi: v.get_f32_or("lpi", 85.0f32),
+            dot_shape: v.get_str_or("dot_shape", "round"),
+            angle: ang_opt,
+            angles,
+            dot_gain: v.get_f32_or("dot_gain", 0.14f32),
+            gain_compensation: v.get_f32_or("gain_compensation", 0.55f32),
+            dot_roughness_um: v.get_f32_or("dot_roughness_um", 6.0f32),
+            min_dot: v.get_f32_or("min_dot", 0.02f32),
+            shadow_plug: v.get_f32_or("shadow_plug", 0.04f32),
+        }
+    } else if m == "stochastic_grain" {
+        ScreenMethod.StochasticGrain {
+            grain: v.get_f32_or("grain", 0.30f32),
+            lpi: v.get_f32_or("lpi", 78.0f32),
+        }
+    } else if m == "dither" {
+        ScreenMethod.Dither {
+            algorithm: v.get_str_or("algorithm", "atkinson"),
+            dot_px: v.get_f32_or("dot_px", 2.0f32),
+            contrast: v.get_f32_or("contrast", 1.15f32),
+        }
+    } else if m == "threshold_crush" {
+        ScreenMethod.ThresholdCrush {
+            contrast: v.get_f32_or("contrast", 1.75f32),
+            gamma: v.get_f32_or("gamma", 1.05f32),
+            threshold: v.get_f32_or("threshold", 0.48f32),
+            midtone_breakup: v.get_f32_or("midtone_breakup", 0.40f32),
+        }
+    } else if m == "flat" {
+        let thr: Option<f32> = match v.get_view("threshold") {
+            .Some(tv) => tv.as_f32()
+            .None => .None
+        }
+        ScreenMethod.Flat { threshold: thr, softness: v.get_f32_or("softness", 0.05f32) }
+    } else {
+        fail err("unknown screen method '$m'")
+    }
+    ScreenStep { plates, method }
+}
+
+priv fn parse_transfer_step(v: DynVal) -> TransferStep {
+    let mis: Option<MisregisterSpec> = match v.get_view("misregister") {
+        .Some(mv) => {
+            let off: Option<[f32; 2]> = match mv.get_view("offset_um") { .Some(o) => o.as_vec2_f32(), .None => .None }
+            let offs = Map.new<str, [f32; 2]>()
+            if mv.get_view("offsets_um") is .Some(.Map(om)) {
+                om.for_each { k, ov => if ov.as_vec2_f32() is .Some(xy) { offs.insert(k.clone(), xy) } }
+            }
+            .Some(MisregisterSpec { offset_um: off, offsets_um: offs, jitter_um: mv.get_f32_or("jitter_um", 0.0f32) })
+        }
+        .None => .None
+    }
+    let bleed: Option<InkBleedSpec> = match v.get_view("ink_bleed") {
+        .Some(bv) => .Some(InkBleedSpec {
+            bleed_um: bv.get_f32_or("bleed_um", 24.0f32),
+            fiber_wick: bv.get_f32_or("fiber_wick", 0.25f32),
+            edge_roughness_um: bv.get_f32_or("edge_roughness_um", 4.0f32),
+        })
+        .None => .None
+    }
+    let squash: Option<SquashHaloSpec> = match v.get_view("squash_halo") {
+        .Some(sv) => .Some(SquashHaloSpec {
+            strength: sv.get_f32_or("strength", 0.50f32),
+            rim_width_um: sv.get_f32_or("rim_width_um", 55.0f32),
+        })
+        .None => .None
+    }
+    let wood: Option<WoodgrainSpec> = match v.get_view("woodgrain") {
+        .Some(wv) => .Some(WoodgrainSpec {
+            strength: wv.get_f32_or("strength", 0.35f32),
+            min_area_px: wv.get_f32_or("min_area_px", 12.0f32),
+            angle_deg: wv.get_f32_or("angle_deg", 0.0f32),
+        })
+        .None => .None
+    }
+    let lay: Option<InkLaySpec> = match v.get_view("ink_lay") {
+        .Some(lv) => .Some(InkLaySpec {
+            solid_mottle: lv.get_f32_or("solid_mottle", 0.12f32),
+            mottle_mm: lv.get_f32_or("mottle_mm", 1.0f32),
+            solid_density: lv.get_f32_or("solid_density", 1.0f32),
+            pinholes: lv.get_f32_or("pinholes", 4.0f32),
+            pinhole_clustering: lv.get_f32_or("pinhole_clustering", 0.35f32),
+            starvation: lv.get_f32_or("starvation", 0.0f32),
+            starvation_dir: lv.get_str_or("starvation_dir", "y"),
+        })
+        .None => .None
+    }
+    TransferStep { plates: parse_plates_filter(v), misregister: mis, ink_bleed: bleed, squash_halo: squash, woodgrain: wood, ink_lay: lay }
+}
+
+priv fn parse_deposit_step(v: DynVal) -> DepositStep fails { PapelError } {
+    let m = ascii_lower(v.get_str_or("mode", "translucent"))
+    let clear = v.get_bool_or("clear_plates", true)
+    let mode = if m == "translucent" {
+        DepositMode.Translucent {
+            overprint_multiply: v.get_f32_or("overprint_multiply", 0.96f32),
+            ink_grain: v.get_f32_or("ink_grain", 0.15f32),
+            trapping: v.get_f32_or("trapping", 1.0f32),
+        }
+    } else if m == "deboss_relief" {
+        DepositMode.DebossRelief {
+            depth: v.get_f32_or("depth", 0.75f32),
+            width_um: v.get_f32_or("width_um", 140.0f32),
+            light_angle_deg: v.get_f32_or("light_angle_deg", 135.0f32),
+            plate_pressure_var: v.get_f32_or("plate_pressure_var", 0.18f32),
+            pressure_mm: v.get_f32_or("pressure_mm", 14.0f32),
+        }
+    } else {
+        fail err("unknown deposit mode '$m'")
+    }
+    DepositStep { clear_plates: clear, mode }
+}
+
+priv fn parse_sheet_fx_step(v: DynVal) -> SheetFxStep {
+    let roller: Option<RollerMarksFx> = match v.get_view("roller_marks") {
+        .Some(rv) => .Some(RollerMarksFx {
+            strength: rv.get_f32_or("strength", 0.35f32),
+            smudge: rv.get_f32_or("smudge", 0.18f32),
+        })
+        .None => .None
+    }
+    let thermal: Option<ThermalHeadFx> = match v.get_view("thermal_head") {
+        .Some(tv) => .Some(ThermalHeadFx {
+            heat_banding: tv.get_f32_or("heat_banding", 0.45f32),
+            nozzle_streaks: tv.get_f32_or("nozzle_streaks", 0.35f32),
+            fade: tv.get_f32_or("fade", 0.15f32),
+            dot_px: tv.get_f32_or("dot_px", 2.2f32),
+        })
+        .None => .None
+    }
+    let xerox: Option<XeroxCopyFx> = match v.get_view("xerox_copy") {
+        .Some(xv) => .Some(XeroxCopyFx {
+            generations: clamp_u64(xv.get_u64_or("generations", 2u64), 1u64, 6u64),
+            contrast: xv.get_f32_or("contrast", 1.55f32),
+            gamma: xv.get_f32_or("gamma", 1.05f32),
+            threshold: xv.get_f32_or("threshold", 0.48f32),
+            midtone_breakup: xv.get_f32_or("midtone_breakup", 0.38f32),
+            toner_mottle: xv.get_f32_or("toner_mottle", 0.20f32),
+            speckle: xv.get_f32_or("speckle", 0.35f32),
+            streaks: xv.get_f32_or("streaks", 0.28f32),
+            border_shadow: xv.get_f32_or("border_shadow", 0.48f32),
+            skew_per_gen_deg: xv.get_f32_or("skew_per_gen_deg", 0.25f32),
+            toner_color: xv.get_rgb_or("toner_color", [0.06f32, 0.06f32, 0.07f32]),
+            color_ghost: xv.get_f32_or("color_ghost", 0.18f32),
+            paper_color: xv.get_rgb_or("paper_color", [0.955f32, 0.952f32, 0.942f32]),
+        })
+        .None => .None
+    }
+    let deboss: Option<DebossSheetFx> = match v.get_view("deboss_sheet") {
+        .Some(dv) => .Some(DebossSheetFx {
+            depth: dv.get_f32_or("depth", 0.75f32),
+            light_angle_deg: dv.get_f32_or("light_angle_deg", 135.0f32),
+            width_um: dv.get_f32_or("width_um", 165.0f32),
+        })
+        .None => .None
+    }
+    let scan: Option<ScanFx> = match v.get_view("scan") {
+        .Some(sv) => .Some(ScanFx {
+            blur_um: sv.get_f32_or("blur_um", 14.0f32),
+            noise: sv.get_f32_or("noise", 0.004f32),
+            noise_px: sv.get_f32_or("noise_px", 0.7f32),
+            chroma_noise: sv.get_f32_or("chroma_noise", 0.20f32),
+            skew_deg: sv.get_f32_or("skew_deg", 0.0f32),
+            lighting_falloff: sv.get_f32_or("lighting_falloff", 0.04f32),
+            lighting_angle_deg: sv.get_f32_or("lighting_angle_deg", 30.0f32),
+            edge_shade: sv.get_f32_or("edge_shade", 0.04f32),
+            jpeg_quality: clamp_u64(sv.get_u64_or("jpeg_quality", 0u64), 0u64, 100u64).to_u8(),
+            grey: sv.get_bool_or("grey", false),
+        })
+        .None => .None
+    }
+    SheetFxStep { roller_marks: roller, thermal_head: thermal, xerox_copy: xerox, deboss_sheet: deboss, scan }
+}
+
+pub fn PipelineStep.to_dyn(step: PipelineStep) -> DynVal {
+    let m = DynVal.empty_map()
+    match step {
+        .Flatten => { m.map_insert("flatten", DynVal.empty_map()); m }
+        .Substrate(s) => {
+            let b = DynVal.empty_map()
+            b.map_insert("color", rgb_to_dyn(s.color))
+            b.map_insert("yellowing", .Float(s.yellowing.to_f64()))
+            b.map_insert("edge_yellowing", .Float(s.edge_yellowing.to_f64()))
+            b.map_insert("grain", .Float(s.grain.to_f64()))
+            b.map_insert("fibres", .Float(s.fibres.to_f64()))
+            b.map_insert("mottle", .Float(s.mottle.to_f64()))
+            b.map_insert("specks", .Float(s.specks.to_f64()))
+            b.map_insert("flecks", .Float(s.flecks.to_f64()))
+            b.map_insert("hairs", .Float(s.hairs.to_f64()))
+            b.map_insert("toning", .Float(s.toning.to_f64()))
+            if s.fold > 0.0f32 { b.map_insert("fold", .Float(s.fold.to_f64())) }
+            if s.creases > 0u64 { b.map_insert("creases", .Int(s.creases.to_i64())) }
+            m.map_insert("substrate", move b)
+            m
+        }
+        .Separate(sep) => {
+            let b = DynVal.empty_map()
+            match sep {
+                .Cmyk { ucr, gcr, black_start, keyline_k, ben_day, .. } => {
+                    b.map_insert("mode", .Str("cmyk"))
+                    b.map_insert("ucr", .Float(ucr.to_f64()))
+                    if gcr > 0.0f32 { b.map_insert("gcr", .Float(gcr.to_f64())) }
+                    b.map_insert("black_start", .Float(black_start.to_f64()))
+                    b.map_insert("keyline_k", .Bool(keyline_k))
+                    b.map_insert("ben_day", .Bool(ben_day))
+                }
+                .SpotDrums { drums } => {
+                    b.map_insert("mode", .Str("spot_drums"))
+                    let ds: Vec<DynVal> = []
+                    for d in drums {
+                        let dm = DynVal.empty_map()
+                        dm.map_insert("name", .Str(d.name.clone()))
+                        dm.map_insert("color", rgb_to_dyn(d.color))
+                        dm.map_insert("density", .Float(d.density.to_f64()))
+                        ds.push(move dm)
+                    }
+                    b.map_insert("drums", .Seq(ds))
+                }
+                .Luminance { name, color, density, contrast, gamma, accent_color, accent_name } => {
+                    b.map_insert("mode", .Str("luminance"))
+                    b.map_insert("name", .Str(name.clone()))
+                    b.map_insert("color", rgb_to_dyn(color))
+                    b.map_insert("density", .Float(density.to_f64()))
+                    b.map_insert("contrast", .Float(contrast.to_f64()))
+                    b.map_insert("gamma", .Float(gamma.to_f64()))
+                    if accent_color is .Some(ac) {
+                        b.map_insert("accent_color", rgb_to_dyn(ac))
+                        b.map_insert("accent_name", .Str(accent_name.clone()))
+                    }
+                }
+            }
+            m.map_insert("separate", move b)
+            m
+        }
+        .Screen(sc) => {
+            let b = DynVal.empty_map()
+            if sc.plates is .Some(ps) {
+                let sv: Vec<DynVal> = []
+                for p in ps { sv.push(.Str(p.clone())) }
+                b.map_insert("plates", .Seq(sv))
+            }
+            match sc.method {
+                .AmHalftone { lpi, dot_shape, angle, dot_gain, gain_compensation, dot_roughness_um, min_dot, shadow_plug, .. } => {
+                    b.map_insert("method", .Str("am_halftone"))
+                    b.map_insert("lpi", .Float(lpi.to_f64()))
+                    b.map_insert("dot_shape", .Str(dot_shape.clone()))
+                    if angle is .Some(a) { b.map_insert("angle", .Float(a.to_f64())) }
+                    b.map_insert("dot_gain", .Float(dot_gain.to_f64()))
+                    b.map_insert("gain_compensation", .Float(gain_compensation.to_f64()))
+                    b.map_insert("dot_roughness_um", .Float(dot_roughness_um.to_f64()))
+                    b.map_insert("min_dot", .Float(min_dot.to_f64()))
+                    b.map_insert("shadow_plug", .Float(shadow_plug.to_f64()))
+                }
+                .StochasticGrain { grain, lpi } => {
+                    b.map_insert("method", .Str("stochastic_grain"))
+                    b.map_insert("grain", .Float(grain.to_f64()))
+                    b.map_insert("lpi", .Float(lpi.to_f64()))
+                }
+                .Dither { algorithm, dot_px, contrast } => {
+                    b.map_insert("method", .Str("dither"))
+                    b.map_insert("algorithm", .Str(algorithm.clone()))
+                    b.map_insert("dot_px", .Float(dot_px.to_f64()))
+                    b.map_insert("contrast", .Float(contrast.to_f64()))
+                }
+                .ThresholdCrush { contrast, gamma, threshold, midtone_breakup } => {
+                    b.map_insert("method", .Str("threshold_crush"))
+                    b.map_insert("contrast", .Float(contrast.to_f64()))
+                    b.map_insert("gamma", .Float(gamma.to_f64()))
+                    b.map_insert("threshold", .Float(threshold.to_f64()))
+                    b.map_insert("midtone_breakup", .Float(midtone_breakup.to_f64()))
+                }
+                .Flat { threshold, softness } => {
+                    b.map_insert("method", .Str("flat"))
+                    if threshold is .Some(t) { b.map_insert("threshold", .Float(t.to_f64())) }
+                    b.map_insert("softness", .Float(softness.to_f64()))
+                }
+            }
+            m.map_insert("screen", move b)
+            m
+        }
+        .Transfer(tr) => {
+            let b = DynVal.empty_map()
+            if tr.plates is .Some(ps) {
+                let sv: Vec<DynVal> = []
+                for p in ps { sv.push(.Str(p.clone())) }
+                b.map_insert("plates", .Seq(sv))
+            }
+            if tr.misregister is .Some(ms) {
+                let mm = DynVal.empty_map()
+                if ms.offset_um is .Some(o) { mm.map_insert("offset_um", .Seq([.Float(o[0].to_f64()), .Float(o[1].to_f64())])) }
+                if ms.jitter_um > 0.0f32 { mm.map_insert("jitter_um", .Float(ms.jitter_um.to_f64())) }
+                b.map_insert("misregister", move mm)
+            }
+            if tr.ink_bleed is .Some(ib) {
+                let im = DynVal.empty_map()
+                im.map_insert("bleed_um", .Float(ib.bleed_um.to_f64()))
+                im.map_insert("fiber_wick", .Float(ib.fiber_wick.to_f64()))
+                im.map_insert("edge_roughness_um", .Float(ib.edge_roughness_um.to_f64()))
+                b.map_insert("ink_bleed", move im)
+            }
+            if tr.squash_halo is .Some(sh) {
+                let sm = DynVal.empty_map()
+                sm.map_insert("strength", .Float(sh.strength.to_f64()))
+                sm.map_insert("rim_width_um", .Float(sh.rim_width_um.to_f64()))
+                b.map_insert("squash_halo", move sm)
+            }
+            if tr.woodgrain is .Some(wg) {
+                let wm = DynVal.empty_map()
+                wm.map_insert("strength", .Float(wg.strength.to_f64()))
+                wm.map_insert("angle_deg", .Float(wg.angle_deg.to_f64()))
+                b.map_insert("woodgrain", move wm)
+            }
+            if tr.ink_lay is .Some(il) {
+                let lm = DynVal.empty_map()
+                lm.map_insert("solid_mottle", .Float(il.solid_mottle.to_f64()))
+                lm.map_insert("pinholes", .Float(il.pinholes.to_f64()))
+                b.map_insert("ink_lay", move lm)
+            }
+            m.map_insert("transfer", move b)
+            m
+        }
+        .Deposit(dep) => {
+            let b = DynVal.empty_map()
+            match dep.mode {
+                .Translucent { overprint_multiply, ink_grain, trapping } => {
+                    b.map_insert("mode", .Str("translucent"))
+                    b.map_insert("overprint_multiply", .Float(overprint_multiply.to_f64()))
+                    b.map_insert("ink_grain", .Float(ink_grain.to_f64()))
+                    if trapping < 0.999f32 { b.map_insert("trapping", .Float(trapping.to_f64())) }
+                }
+                .DebossRelief { depth, width_um, light_angle_deg, plate_pressure_var, .. } => {
+                    b.map_insert("mode", .Str("deboss_relief"))
+                    b.map_insert("depth", .Float(depth.to_f64()))
+                    b.map_insert("width_um", .Float(width_um.to_f64()))
+                    b.map_insert("light_angle_deg", .Float(light_angle_deg.to_f64()))
+                    b.map_insert("plate_pressure_var", .Float(plate_pressure_var.to_f64()))
+                }
+            }
+            m.map_insert("deposit", move b)
+            m
+        }
+        .SheetFx(fx) => {
+            let b = DynVal.empty_map()
+            if fx.roller_marks is .Some(r) {
+                let rm = DynVal.empty_map()
+                rm.map_insert("strength", .Float(r.strength.to_f64()))
+                rm.map_insert("smudge", .Float(r.smudge.to_f64()))
+                b.map_insert("roller_marks", move rm)
+            }
+            if fx.thermal_head is .Some(t) {
+                let tm = DynVal.empty_map()
+                tm.map_insert("heat_banding", .Float(t.heat_banding.to_f64()))
+                tm.map_insert("nozzle_streaks", .Float(t.nozzle_streaks.to_f64()))
+                tm.map_insert("fade", .Float(t.fade.to_f64()))
+                tm.map_insert("dot_px", .Float(t.dot_px.to_f64()))
+                b.map_insert("thermal_head", move tm)
+            }
+            if fx.xerox_copy is .Some(x) {
+                let xm = DynVal.empty_map()
+                xm.map_insert("generations", .Int(x.generations.to_i64()))
+                xm.map_insert("contrast", .Float(x.contrast.to_f64()))
+                xm.map_insert("midtone_breakup", .Float(x.midtone_breakup.to_f64()))
+                xm.map_insert("speckle", .Float(x.speckle.to_f64()))
+                xm.map_insert("streaks", .Float(x.streaks.to_f64()))
+                xm.map_insert("border_shadow", .Float(x.border_shadow.to_f64()))
+                xm.map_insert("skew_per_gen_deg", .Float(x.skew_per_gen_deg.to_f64()))
+                xm.map_insert("color_ghost", .Float(x.color_ghost.to_f64()))
+                b.map_insert("xerox_copy", move xm)
+            }
+            if fx.deboss_sheet is .Some(d) {
+                let dm = DynVal.empty_map()
+                dm.map_insert("depth", .Float(d.depth.to_f64()))
+                dm.map_insert("light_angle_deg", .Float(d.light_angle_deg.to_f64()))
+                dm.map_insert("width_um", .Float(d.width_um.to_f64()))
+                b.map_insert("deboss_sheet", move dm)
+            }
+            if fx.scan is .Some(s) {
+                let sm = DynVal.empty_map()
+                sm.map_insert("blur_um", .Float(s.blur_um.to_f64()))
+                sm.map_insert("noise", .Float(s.noise.to_f64()))
+                sm.map_insert("lighting_falloff", .Float(s.lighting_falloff.to_f64()))
+                sm.map_insert("edge_shade", .Float(s.edge_shade.to_f64()))
+                b.map_insert("scan", move sm)
+            }
+            m.map_insert("sheet_fx", move b)
+            m
+        }
+    }
+}
+
+pub fn Recipe.to_dyn(r: Recipe) -> DynVal {
+    let m = DynVal.empty_map()
+    m.map_insert("name", .Str(r.name.clone()))
+    if !r.description.is_empty() { m.map_insert("description", .Str(r.description.clone())) }
+    if r.type_preset is .Some(tp) { m.map_insert("type_preset", .Str(tp.clone())) }
+    m.map_insert("dpi", .Float(r.dpi.to_f64()))
+    m.map_insert("seed", .Int(r.seed))
+    let sv: Vec<DynVal> = []
+    for st in r.steps { sv.push(st.to_dyn()) }
+    m.map_insert("steps", .Seq(sv))
+    m
+}

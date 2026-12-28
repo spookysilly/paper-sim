@@ -1,0 +1,645 @@
+namespace papel
+
+// ============================================================================
+// Pure-Blood Print Page Profiler (PaperModel, Tiles, 2D FFT Screen, Edges, Spectra)
+// ============================================================================
+
+pub struct ScreenStats {
+    pub resolved: bool
+    pub period: Option<f64>
+    pub angles: Vec<f64>
+    pub confidence: f64
+    pub strength: f64
+}
+
+pub struct PageStats {
+    pub dpi: f64
+    pub paper_lab: [f64; 3]
+    pub paper_grain: f64
+    pub paper_spectrum: Vec<f64>
+    pub noise: f64
+    pub black_lab: [f64; 3]
+    pub type_tone: Vec<f64>
+    pub picture_tone: Vec<f64>
+    pub chroma: Vec<f64>
+    pub edge_width: f64
+    pub edge_spread: f64
+    pub type_spectrum_freq: Vec<f64>
+    pub type_spectrum_power: Vec<f64>
+    pub screen: ScreenStats
+    pub tone_range: [f64; 2]
+    pub lighting: f64
+    pub paper_mottle: f64
+    pub picture_frac: f64
+    pub paper_bands_std: Vec<Option<f64>>
+    pub dark_per_cm2: f64
+    pub light_per_cm2: f64
+    pub type_core: Option<f64>
+    pub glyph_scatter: Option<f64>
+    pub stroke_w_mm: Option<f64>
+    pub impression_levels: Vec<Option<f64>> // [line, word, letter, line_jump]
+}
+
+/// Extract full physical print statistics from an sRGB image (`0..1`).
+@overflow(wrap)
+pub fn profile_image(src_srgb: RgbImg, dpi_opt: Option<f64>) -> PageStats needs { std.tasks.Tasks } {
+    // Downsample if image exceeds 40M pixels
+    let work_f: u64 = 1u64
+    while (src_srgb.w * src_srgb.h) / (work_f * work_f) > 12000000u64 {
+        work_f = work_f + 1u64
+    }
+    let img = if work_f > 1u64 { block_mean_rgb(src_srgb, work_f) } else { src_srgb.clone() }
+    let w = img.w
+    let h = img.h
+    let n = w * h
+
+    // 1. Linear RGB & luminance
+    let lin = srgb_to_linear_img(img)
+    let y_lum = rgb_to_luminance(lin)
+
+    // 2. Smooth paper envelope & bare paper mask
+    let f_ds = max_u64((max_u64(w, h).to_f32() / 700.0f32).round().to_u64(), 1u64)
+    let ys_w = max_u64(w / f_ds, 8u64)
+    let ys_h = max_u64(h / f_ds, 8u64)
+    let y_small = resize_box_gray(y_lum, ys_w, ys_h)
+    let env_s = max_u64((min_u64(ys_w, ys_h) / 22u64) | 1u64, 5u64)
+    let env_small = gaussian_filter_gray(max_filter_gray(uniform_filter_gray(y_small, 3u64), env_s), 0.5f32 * env_s.to_f32(), .Reflect)
+    let env_full = resize_bilinear_gray_par(env_small, w, h)
+
+    let bare = Vec.filled<u8>(n, 0u8)
+    let pchunk = max_u64(8192u64, (n / 16u64) + 1u64)
+    let yl_v: [f32] = y_lum.data.view_of()
+    let ef_v: [f32] = env_full.data.view_of()
+    std.tasks.par_for_chunks_mut(mut bare, pchunk) { ci, mut chunk =>
+        let base = ci * pchunk
+        for k in 0..chunk.len() {
+            if yl_v[base + k] > ef_v[base + k] * 0.90f32 {
+                chunk[k] = 1u8
+            }
+        }
+    }
+    let bare_cnt: u64 = 0u64
+    for b in bare { if b != 0u8 { bare_cnt = bare_cnt + 1u64 } }
+    let field_y = if bare_cnt > 100u64 {
+        // Smooth bare-paper reflectance field
+        let num = GrayImg.zeros(ys_w, ys_h)
+        let den = GrayImg.zeros(ys_w, ys_h)
+        let b_small = resize_box_gray(mask_to_gray(bare, w, h), ys_w, ys_h)
+        for i in 0..(ys_w * ys_h) {
+            let wt = if b_small.data[i] > 0.5f32 { 1.0f32 } else { 0.0f32 }
+            num.data[i] = y_small.data[i] * wt
+            den.data[i] = wt
+        }
+        let s_rad = max_f32(min_u64(ys_w, ys_h).to_f32() / 14.0f32, 2.0f32)
+        let gn = gaussian_filter_gray(num, s_rad, .Reflect)
+        let gd = gaussian_filter_gray(den, s_rad, .Reflect)
+        let fsmall = GrayImg.zeros(ys_w, ys_h)
+        for i in 0..(ys_w * ys_h) {
+            fsmall.data[i] = if gd.data[i] > 1e-4f32 { gn.data[i] / gd.data[i] } else { env_small.data[i] }
+        }
+        resize_bilinear_gray_par(fsmall, w, h)
+    } else {
+        env_full.clone()
+    }
+
+    // Optical ink proxy d = clamp(1 - y_lum / field_y, 0, 1) (parallel)
+    let d_data = Vec.filled<f32>(n, 0.0f32)
+    let fy_v: [f32] = field_y.data.view_of()
+    std.tasks.par_for_chunks_mut(mut d_data, pchunk) { ci, mut chunk =>
+        let base = ci * pchunk
+        for k in 0..chunk.len() {
+            let fy = max_f32(fy_v[base + k], 0.05f32)
+            chunk[k] = clamp_f32(1.0f32 - yl_v[base + k] / fy, 0.0f32, 1.0f32)
+        }
+    }
+    let d_img = GrayImg { w, h, data: d_data }
+
+    // 3. Paper Lab, grain, and high-pass sensor noise on eroded bare paper
+    let bare_er = binary_erosion_iter(bare, w, h, 2u64)
+    let pr_s: Vec<f32> = []
+    let pg_s: Vec<f32> = []
+    let pb_s: Vec<f32> = []
+    let grain_vals: Vec<f64> = []
+    let step_samp = max_u64(n / 60000u64, 1u64)
+    let idx_s: u64 = 0u64
+    while idx_s < n {
+        if bare_er[idx_s] != 0u8 {
+            let j = idx_s * 3u64
+            pr_s.push(img.data[j])
+            pg_s.push(img.data[j + 1u64])
+            pb_s.push(img.data[j + 2u64])
+            let fy = max_f32(field_y.data[idx_s], 0.05f32)
+            grain_vals.push((y_lum.data[idx_s] / fy - 1.0f32).to_f64())
+        }
+        idx_s = idx_s + step_samp
+    }
+    let paper_rgb = if pr_s.is_empty() {
+        [0.92f32, 0.90f32, 0.85f32]
+    } else {
+        [quantile_f32_vec(pr_s, 0.5), quantile_f32_vec(pg_s, 0.5), quantile_f32_vec(pb_s, 0.5)]
+    }
+    let paper_lab = rgb_to_lab(paper_rgb)
+    let paper_grain = vec_std_f64(grain_vals)
+
+    let lenc = rgb_to_luminance(img)
+    let lenc_bl = gaussian_filter_gray(lenc, 1.0f32, .Reflect)
+    let hp_vals: Vec<f64> = []
+    let hi_s: u64 = 0u64
+    while hi_s < n {
+        if bare_er[hi_s] != 0u8 {
+            hp_vals.push((lenc.data[hi_s] - lenc_bl.data[hi_s]).to_f64())
+        }
+        hi_s = hi_s + step_samp
+    }
+    let noise_std = vec_std_f64(hp_vals)
+
+    // 4. Tone range, chroma quantiles, and black point
+    let lum_s: Vec<f32> = []
+    let chroma_s: Vec<f32> = []
+    let ink_r: Vec<f32> = []
+    let ink_g: Vec<f32> = []
+    let ink_b: Vec<f32> = []
+    let s_i: u64 = 0u64
+    while s_i < n {
+        let j = s_i * 3u64
+        let r = img.data[j]
+        let g = img.data[j + 1u64]
+        let b = img.data[j + 2u64]
+        let l = lenc.data[s_i]
+        lum_s.push(l)
+        let lab = rgb_to_lab([r, g, b])
+        chroma_s.push((lab[1] * lab[1] + lab[2] * lab[2]).sqrt().to_f32())
+        if d_img.data[s_i] > 0.55f32 {
+            ink_r.push(r)
+            ink_g.push(g)
+            ink_b.push(b)
+        }
+        s_i = s_i + step_samp
+    }
+    let (p2, p98) = percentiles_pair_f32(lum_s, 2.0, 98.0)
+    let tone_range: [f64; 2] = [p2.to_f64(), p98.to_f64()]
+    let chroma_q = quantiles_25(chroma_s)
+    let black_rgb = if ink_r.len() >= 10u64 {
+        [percentile_f32(ink_r, 5.0), percentile_f32(ink_g, 5.0), percentile_f32(ink_b, 5.0)]
+    } else {
+        [p2, p2, p2]
+    }
+    let black_lab = rgb_to_lab(black_rgb)
+
+    // 5. Tile classification (PAPER / TYPE / HALFTONE / TONE / SOLID)
+    let tile_sz = clamp_u64(((min_u64(w, h) / 45u64) / 8u64) * 8u64, 24u64, 128u64)
+    let gx_n = max_u64(w / tile_sz, 1u64)
+    let gy_n = max_u64(h / tile_sz, 1u64)
+    let type_d: Vec<f32> = []
+    let pic_d: Vec<f32> = []
+    let n_pic_tiles: u64 = 0u64
+    let n_non_paper: u64 = 0u64
+    let mid_tiles: Vec<(u64, u64)> = []
+    let paper_tiles: Vec<(u64, u64)> = []
+    let type_tiles: Vec<(u64, u64)> = []
+
+    let d_sm = gaussian_filter_gray(d_img, 0.8f32, .Reflect)
+    let (sgy, sgx) = sobel_gray(d_sm)
+
+    for ty in 0..gy_n {
+        for tx in 0..gx_n {
+            let x0 = tx * tile_sz
+            let y0 = ty * tile_sz
+            let sum_d = 0.0
+            let dark_c: u64 = 0u64
+            let light_c: u64 = 0u64
+            let edge_c: u64 = 0u64
+            let bare_c: u64 = 0u64
+            let tot = tile_sz * tile_sz
+            for dy in 0..tile_sz {
+                let row = (y0 + dy) * w
+                for dx in 0..tile_sz {
+                    let idx = row + x0 + dx
+                    let dv = d_img.data[idx]
+                    sum_d = sum_d + dv.to_f64()
+                    if dv > 0.55f32 { dark_c = dark_c + 1u64 }
+                    if dv < 0.12f32 { light_c = light_c + 1u64 }
+                    if bare[idx] != 0u8 { bare_c = bare_c + 1u64 }
+                    let eg = (sgx.data[idx] * sgx.data[idx] + sgy.data[idx] * sgy.data[idx]).sqrt() / 8.0f32
+                    if eg > 0.12f32 { edge_c = edge_c + 1u64 }
+                }
+            }
+            let mean_d = sum_d / tot.to_f64()
+            let bare_f = bare_c.to_f64() / tot.to_f64()
+            let edge_f = edge_c.to_f64() / tot.to_f64()
+            let dark_f = dark_c.to_f64() / tot.to_f64()
+            let light_f = light_c.to_f64() / tot.to_f64()
+
+            if bare_f > 0.92 && mean_d < 0.04 {
+                paper_tiles.push((x0, y0))
+            } else {
+                n_non_paper = n_non_paper + 1u64
+                if mean_d > 0.04 && mean_d < 0.92 {
+                    mid_tiles.push((x0, y0))
+                }
+                if edge_f > 0.04 && light_f > 0.35 && dark_f > 0.03 {
+                    type_tiles.push((x0, y0))
+                    let step = max_u64(tile_sz / 8u64, 1u64)
+                    let dy: u64 = 0u64
+                    while dy < tile_sz {
+                        let dx: u64 = 0u64
+                        while dx < tile_sz {
+                            let lrel = clamp_f32(1.0f32 - d_img.get(x0 + dx, y0 + dy), 0.0f32, 1.0f32)
+                            type_d.push(lrel)
+                            dx = dx + step
+                        }
+                        dy = dy + step
+                    }
+                } else if mean_d > 0.08 && mean_d < 0.88 {
+                    n_pic_tiles = n_pic_tiles + 1u64
+                    let step = max_u64(tile_sz / 8u64, 1u64)
+                    let dy: u64 = 0u64
+                    while dy < tile_sz {
+                        let dx: u64 = 0u64
+                        while dx < tile_sz {
+                            let lrel = clamp_f32(1.0f32 - d_img.get(x0 + dx, y0 + dy), 0.0f32, 1.0f32)
+                            pic_d.push(lrel)
+                            dx = dx + step
+                        }
+                        dy = dy + step
+                    }
+                }
+            }
+        }
+    }
+
+    let type_tone = quantiles_25(type_d)
+    let picture_tone = quantiles_25(pic_d.clone())
+    let picture_frac = if n_non_paper > 0u64 { n_pic_tiles.to_f64() / n_non_paper.to_f64() } else { 0.0 }
+    if pic_d.len() >= 100u64 {
+        let cov_s: Vec<f32> = []
+        for v in pic_d { cov_s.push(clamp_f32(1.0f32 - v, 0.0f32, 1.0f32)) }
+        let (c2, c98) = percentiles_pair_f32(cov_s, 2.0, 98.0)
+        tone_range = [clamp_f64(c2.to_f64(), 0.0, 0.5), clamp_f64(c98.to_f64(), 0.5, 1.0)]
+    } else {
+        tone_range = [0.03, 0.92]
+    }
+
+    // 6. 2D FFT halftone screen detection + paper & type radial spectra
+    let screen = detect_screen_fft(d_img, mid_tiles)
+    let paper_spectrum = radial_spectrum_tiles(y_lum, paper_tiles, 32u64, 10u64, false)
+    let (ts_freq, ts_pow) = radial_spectrum_with_freq(d_img, type_tiles, 32u64, 10u64)
+
+    // 7. Edge width & spread via Sobel normal profile 10%..90% rise
+    let (edge_width, edge_spread) = measure_edge_width(d_img, sgx, sgy)
+
+    // 8. Paper cells lighting & mottle (16x12 grid)
+    let (lighting, paper_mottle) = measure_paper_cells(y_lum, bare)
+
+    // 9. DPI & mm-scaled metrics (paper bands, inclusions, type impression)
+    let est_dpi = match dpi_opt {
+        .Some(d) => d / work_f.to_f64()
+        .None => (src_srgb.w.to_f64() / 8.5) / work_f.to_f64()
+    }
+    let ppmm = (est_dpi / 25.4).to_f32()
+    let bands = measure_bands(y_lum, bare, ppmm)
+    let incl = measure_inclusions(y_lum, bare, ppmm)
+    let (t_core, g_scat, sw_mm) = measure_type_impression(d_img, ppmm)
+
+    PageStats {
+        dpi: est_dpi * work_f.to_f64(),
+        paper_lab,
+        paper_grain,
+        paper_spectrum,
+        noise: noise_std,
+        black_lab,
+        type_tone,
+        picture_tone,
+        chroma: chroma_q,
+        edge_width,
+        edge_spread,
+        type_spectrum_freq: ts_freq,
+        type_spectrum_power: ts_pow,
+        screen,
+        tone_range,
+        lighting,
+        paper_mottle,
+        picture_frac,
+        paper_bands_std: bands.std,
+        dark_per_cm2: incl.dark_per_cm2,
+        light_per_cm2: incl.light_per_cm2,
+        type_core: t_core,
+        glyph_scatter: g_scat,
+        stroke_w_mm: sw_mm,
+        impression_levels: [.None, .None, .None, .None],
+    }
+}
+
+priv fn mask_to_gray(mask: [u8], w: u64, h: u64) -> GrayImg {
+    let data = Vec.with_capacity<f32>(w * h)
+    for b in mask { data.push(if b != 0u8 { 1.0f32 } else { 0.0f32 }) }
+    GrayImg { w, h, data }
+}
+
+priv fn vec_std_f64(xs: [f64]) -> f64 {
+    if xs.len() < 2u64 { return 0.0 }
+    let sum = 0.0
+    for v in xs { sum = sum + v }
+    let m = sum / xs.len().to_f64()
+    let acc = 0.0
+    for v in xs {
+        let d = v - m
+        acc = acc + d * d
+    }
+    (acc / xs.len().to_f64()).sqrt()
+}
+
+priv fn quantiles_25(raw: [f32]) -> Vec<f64> {
+    if raw.is_empty() { return [] }
+    let clean = Vec.with_capacity<f32>(raw.len())
+    for v in raw { if v.is_finite() { clean.push(v) } }
+    if clean.is_empty() { return [] }
+    clean.sort_by { (a: f32, b: f32) -> std.Ordering =>
+        if a < b { std.Ordering.Less }
+        else if a > b { std.Ordering.Greater }
+        else { std.Ordering.Equal }
+    }
+    let out = Vec.with_capacity<f64>(25u64)
+    for i in 0..25u64 {
+        let q = 0.02 + 0.04 * i.to_f64()
+        out.push(sorted_quantile_f32(clean, q).to_f64())
+    }
+    out
+}
+
+priv fn detect_screen_fft(d_img: GrayImg, tiles: [(u64, u64)]) -> ScreenStats {
+    let n: u64 = 64u64
+    if d_img.w < n || d_img.h < n || tiles.is_empty() {
+        return ScreenStats { resolved: false, period: .None, angles: [], confidence: 0.0, strength: 0.0 }
+    }
+    let avg = Vec.filled<f64>(n * n, 0.0)
+    let tile_buf = Vec.filled<f64>(n * n, 0.0)
+    let used: u64 = 0u64
+    let step = max_u64(tiles.len() / 64u64, 1u64)
+    let ti: u64 = 0u64
+    while ti < tiles.len() && used < 64u64 {
+        let (x0, y0) = tiles[ti]
+        ti = ti + step
+        if x0 + n > d_img.w || y0 + n > d_img.h { continue }
+        for y in 0..n {
+            let srow = (y0 + y) * d_img.w + x0
+            let drow = y * n
+            for x in 0..n { tile_buf[drow + x] = d_img.data[srow + x].to_f64() }
+        }
+        let p = fft2_hann_power(tile_buf, n)
+        for i in 0..(n * n) { avg[i] = avg[i] + p[i] }
+        used = used + 1u64
+    }
+    if used == 0u64 {
+        return ScreenStats { resolved: false, period: .None, angles: [], confidence: 0.0, strength: 0.0 }
+    }
+    let half = (n / 2u64).to_i64()
+    // Find strongest off-DC peak normalized by radial ring median
+    let best_ratio = 0.0
+    let best_fx = 0.0
+    let best_fy = 0.0
+    let ring_sum = Vec.filled<f64>(n, 0.0)
+    let ring_cnt = Vec.filled<u64>(n, 0u64)
+    for y in 0..n {
+        let dy = y.to_i64() - half
+        for x in 0..n {
+            let dx = x.to_i64() - half
+            let r = ((dx * dx + dy * dy).to_f64()).sqrt().round().to_u64()
+            if r >= 3u64 && r < n / 2u64 {
+                ring_sum[r] = ring_sum[r] + avg[y * n + x]
+                ring_cnt[r] = ring_cnt[r] + 1u64
+            }
+        }
+    }
+    for y in 0..n {
+        let dy = y.to_i64() - half
+        for x in 0..n {
+            let dx = x.to_i64() - half
+            if dy < 0i64 || (dy == 0i64 && dx <= 0i64) { continue }
+            let rf = ((dx * dx + dy * dy).to_f64()).sqrt()
+            let r = rf.round().to_u64()
+            if r < 4u64 || r >= n / 2u64 - 1u64 { continue }
+            // Skip JPEG 8x8 axis harmonics
+            if (dx == 0i64 || dy == 0i64) && (r % 8u64 == 0u64) { continue }
+            let bg = if ring_cnt[r] > 0u64 { ring_sum[r] / ring_cnt[r].to_f64() } else { 1.0 }
+            let ratio = avg[y * n + x] / max_f64(bg, 1e-12)
+            if ratio > best_ratio {
+                best_ratio = ratio
+                best_fx = dx.to_f64()
+                best_fy = dy.to_f64()
+            }
+        }
+    }
+    let r_best = (best_fx * best_fx + best_fy * best_fy).sqrt()
+    let resolved = best_ratio >= 8.0 && r_best >= 4.0
+    if !resolved {
+        return ScreenStats { resolved: false, period: .None, angles: [], confidence: clamp_f64(best_ratio / 12.0, 0.0, 0.45), strength: best_ratio }
+    }
+    let period = n.to_f64() / r_best
+    let ang = (best_fy.atan2(best_fx) * (180.0 / PI_F64)) % 90.0
+    if ang < 0.0 { ang = ang + 90.0 }
+    ScreenStats {
+        resolved: true,
+        period: .Some(period),
+        angles: [ang],
+        confidence: clamp_f64(best_ratio / 20.0, 0.5, 1.0),
+        strength: best_ratio,
+    }
+}
+
+priv fn radial_spectrum_tiles(img: GrayImg, tiles: [(u64, u64)], n: u64, nbins: u64, norm_hi: bool) -> Vec<f64> {
+    if tiles.is_empty() || img.w < n || img.h < n { return [] }
+    let avg = Vec.filled<f64>(n * n, 0.0)
+    let buf = Vec.filled<f64>(n * n, 0.0)
+    let used: u64 = 0u64
+    let step = max_u64(tiles.len() / 48u64, 1u64)
+    let ti: u64 = 0u64
+    while ti < tiles.len() && used < 48u64 {
+        let (x0, y0) = tiles[ti]
+        ti = ti + step
+        if x0 + n > img.w || y0 + n > img.h { continue }
+        for y in 0..n {
+            let srow = (y0 + y) * img.w + x0
+            let drow = y * n
+            for x in 0..n { buf[drow + x] = img.data[srow + x].to_f64() }
+        }
+        let p = fft2_hann_power(buf, n)
+        for i in 0..(n * n) { avg[i] = avg[i] + p[i] }
+        used = used + 1u64
+    }
+    if used == 0u64 { return [] }
+    let fmin = (2.0 / n.to_f64()).ln()
+    let fmax = (0.5f64).ln()
+    let bsum = Vec.filled<f64>(nbins, 0.0)
+    let bcnt = Vec.filled<u64>(nbins, 0u64)
+    let half = (n / 2u64).to_i64()
+    for y in 0..n {
+        let dy = y.to_i64() - half
+        for x in 0..n {
+            let dx = x.to_i64() - half
+            let f = ((dx * dx + dy * dy).to_f64()).sqrt() / n.to_f64()
+            if f < 2.0 / n.to_f64() || f > 0.5 { continue }
+            let u = (f.ln() - fmin) / max_f64(fmax - fmin, 1e-6)
+            let b = min_u64((u * nbins.to_f64()).floor().to_u64(), nbins - 1u64)
+            bsum[b] = bsum[b] + avg[y * n + x] / used.to_f64()
+            bcnt[b] = bcnt[b] + 1u64
+        }
+    }
+    let out = Vec.with_capacity<f64>(nbins)
+    let norm = 0.0
+    for b in 0..nbins {
+        let v = if bcnt[b] > 0u64 { bsum[b] / bcnt[b].to_f64() } else { 0.0 }
+        out.push(v)
+        let f_mid = (fmin + ((b.to_f64() + 0.5) / nbins.to_f64()) * (fmax - fmin)).exp()
+        if !norm_hi || f_mid > 0.04 { norm = norm + v }
+    }
+    if norm > 1e-12 {
+        for b in 0..nbins { out[b] = out[b] / norm }
+    }
+    out
+}
+
+priv fn radial_spectrum_with_freq(img: GrayImg, tiles: [(u64, u64)], n: u64, nbins: u64) -> (Vec<f64>, Vec<f64>) {
+    let pow = radial_spectrum_tiles(img, tiles, n, nbins, true)
+    let fmin = (2.0 / n.to_f64()).ln()
+    let fmax = (0.5f64).ln()
+    let freq = Vec.with_capacity<f64>(nbins)
+    for b in 0..nbins {
+        freq.push((fmin + ((b.to_f64() + 0.5) / nbins.to_f64()) * (fmax - fmin)).exp())
+    }
+    (freq, pow)
+}
+
+priv fn measure_edge_width(d_img: GrayImg, sgx: GrayImg, sgy: GrayImg) -> (f64, f64) {
+    let w = d_img.w
+    let h = d_img.h
+    if w < 16u64 || h < 16u64 { return (2.0, 0.5) }
+    let widths: Vec<f32> = []
+    let step = max_u64((w * h) / 40000u64, 1u64)
+    let idx: u64 = 0u64
+    while idx < w * h && widths.len() < 1200u64 {
+        let x = idx % w
+        let y = idx / w
+        idx = idx + step
+        if x < 7u64 || x + 7u64 >= w || y < 7u64 || y + 7u64 >= h { continue }
+        let gx = sgx.data[y * w + x]
+        let gy = sgy.data[y * w + x]
+        let mag = (gx * gx + gy * gy).sqrt()
+        if mag < 1.2f32 { continue }
+        let nx = gx / mag
+        let ny = gy / mag
+        let prof = Vec.with_capacity<f32>(49u64)
+        for s in 0..49u64 {
+            let t = (s.to_f32() - 24.0f32) * 0.25f32
+            prof.push(sample_bilinear_gray(d_img, x.to_f32() + nx * t, y.to_f32() + ny * t, .Nearest))
+        }
+        let lo = min_f32(prof[0], prof[48])
+        let hi = max_f32(prof[0], prof[48])
+        let span = hi - lo
+        if span < 0.35f32 { continue }
+        let t10 = lo + 0.10f32 * span
+        let t90 = lo + 0.90f32 * span
+        let p10 = -1.0f32
+        let p90 = -1.0f32
+        let asc = prof[48] > prof[0]
+        for s in 0..49u64 {
+            let v = prof[s]
+            if asc {
+                if p10 < 0.0f32 && v >= t10 { p10 = s.to_f32() * 0.25f32 }
+                if p90 < 0.0f32 && v >= t90 { p90 = s.to_f32() * 0.25f32 }
+            } else {
+                if p90 < 0.0f32 && v <= t90 { p90 = s.to_f32() * 0.25f32 }
+                if p10 < 0.0f32 && v <= t10 { p10 = s.to_f32() * 0.25f32 }
+            }
+        }
+        if p10 >= 0.0f32 && p90 >= 0.0f32 {
+            let ew = (p90 - p10).abs()
+            if ew >= 0.25f32 && ew <= 10.0f32 { widths.push(ew) }
+        }
+    }
+    if widths.len() < 10u64 { return (2.0, 0.5) }
+    let q10 = percentile_f32(widths, 10.0).to_f64()
+    let q50 = percentile_f32(widths, 50.0).to_f64()
+    let q90 = percentile_f32(widths, 90.0).to_f64()
+    (q50, (q90 - q10) / max_f64(q50, 0.1))
+}
+
+priv fn measure_paper_cells(y_lum: GrayImg, bare: [u8]) -> (f64, f64) {
+    let gw: u64 = 12u64
+    let gh: u64 = 16u64
+    let cw = max_u64(y_lum.w / gw, 1u64)
+    let ch = max_u64(y_lum.h / gh, 1u64)
+    let vals: Vec<f64> = []
+    for gy in 0..gh {
+        for gx in 0..gw {
+            let x0 = gx * cw
+            let y0 = gy * ch
+            let cell_v: Vec<f32> = []
+            let cnt: u64 = 0u64
+            let tot = cw * ch
+            let step = max_u64(tot / 200u64, 1u64)
+            let k: u64 = 0u64
+            while k < tot {
+                let cx = x0 + (k % cw)
+                let cy = y0 + (k / cw)
+                if cx < y_lum.w && cy < y_lum.h {
+                    let idx = cy * y_lum.w + cx
+                    if bare[idx] != 0u8 {
+                        cell_v.push(y_lum.data[idx])
+                        cnt = cnt + 1u64
+                    }
+                }
+                k = k + step
+            }
+            if cell_v.len() >= 10u64 {
+                vals.push(quantile_f32_vec(cell_v, 0.5).to_f64())
+            }
+        }
+    }
+    if vals.len() < 6u64 { return (0.04, 0.02) }
+    let lo = quantile_f64(vals, 0.05)
+    let hi = quantile_f64(vals, 0.95)
+    let m = quantile_f64(vals, 0.5)
+    let rel: Vec<f64> = []
+    for v in vals { rel.push(v / max_f64(m, 0.05)) }
+    (max_f64((hi - lo) / max_f64(m, 0.05), 0.0), vec_std_f64(rel))
+}
+
+priv fn measure_type_impression(d_img: GrayImg, ppmm: f32) -> (Option<f64>, Option<f64>, Option<f64>) {
+    let w = d_img.w
+    let h = d_img.h
+    let n = w * h
+    let ink_mask = Vec.filled<u8>(n, 0u8)
+    let ink_cnt: u64 = 0u64
+    for i in 0..n {
+        if d_img.data[i] > 0.35f32 {
+            ink_mask[i] = 1u8
+            ink_cnt = ink_cnt + 1u64
+        }
+    }
+    if ink_cnt < 400u64 { return (.None, .None, .None) }
+    let edt = distance_transform_edt(ink_mask, w, h)
+    let ridge_vals: Vec<f32> = []
+    let stroke_ws: Vec<f32> = []
+    for y in 1..(h - 1u64) {
+        let row = y * w
+        for x in 1..(w - 1u64) {
+            let e = edt.data[row + x]
+            if e < 0.99f32 || e > 2.5f32 * ppmm { continue }
+            let is_max = e >= edt.data[row + x - 1u64] && e >= edt.data[row + x + 1u64]
+                && e >= edt.data[(y - 1u64) * w + x] && e >= edt.data[(y + 1u64) * w + x]
+            if is_max {
+                ridge_vals.push(1.0f32 - d_img.data[row + x])
+                stroke_ws.push(2.0f32 * e / max_f32(ppmm, 0.1f32))
+            }
+        }
+    }
+    if ridge_vals.len() < 30u64 { return (.None, .None, .None) }
+    let core = quantile_f32_vec(ridge_vals, 0.5).to_f64()
+    let sw = quantile_f32_vec(stroke_ws, 0.5).to_f64()
+    let devs: Vec<f32> = []
+    for v in ridge_vals { devs.push((v.to_f64() - core).abs().to_f32()) }
+    let mad = quantile_f32_vec(devs, 0.5).to_f64() * 1.4826
+    let scat = mad / max_f64(1.0 - core, 0.1)
+    (.Some(core), .Some(scat), .Some(sw))
+}

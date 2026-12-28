@@ -1,0 +1,603 @@
+namespace papel
+
+/// Render artwork through a multi-stage composable `Recipe`.
+pub fn render_recipe(
+    art: PageArtwork,
+    recipe: Recipe,
+    scale: f32,
+    block: bool,
+) -> (RgbImg, RenderInfo) needs { std.sys.Env, std.sys.Fs, std.tasks.Tasks } fails { PapelError } {
+    let t_total = std.perf.now_ns()
+    let eff_scale = clamp_f32(scale, 0.05f32, 4.0f32)
+    let w = max_u64((art.size_px.0.to_f32() * eff_scale).round().to_u64(), 1u64)
+    let h = max_u64((art.size_px.1.to_f32() * eff_scale).round().to_u64(), 1u64)
+    let dpi = art.dpi * eff_scale
+    let ppmm = dpi / 25.4f32
+
+    let default_lin = srgb_to_linear_rgb([0.96f32, 0.95f32, 0.92f32])
+    let comp = composite_artwork_rgb(art, w, h, eff_scale, PressStageParams.default())
+    let state = SheetState {
+        sheet_lin: RgbImg.filled(w, h, default_lin),
+        artwork_rgb: comp,
+        plates: [],
+        relief_mask: .None,
+        sheet_relief: .None,
+        scanned_srgb: .None,
+        substrate_lin: .Some(default_lin),
+        dpi,
+        ppmm,
+        scale: eff_scale,
+        seed: recipe.seed,
+        block,
+        notes: [],
+    }
+    let timings = std.OrderedMap.new<str, f64>()
+    for idx in 0..recipe.steps.len() {
+        let t0 = std.perf.now_ns()
+        let step_seed = recipe.seed + idx.to_i64() * 10007i64 + 17i64
+        execute_step(mut state, recipe.steps[idx], step_seed)?
+        let label = "step_$idx"
+        timings.insert(move label, elapsed_ms(t0))
+    }
+    let final_srgb = match state.scanned_srgb {
+        .Some(sc) => sc
+        .None => linear_to_srgb_img(state.sheet_lin)
+    }
+    timings.insert("total", elapsed_ms(t_total))
+    (final_srgb, RenderInfo { size_px: (w, h), scale: eff_scale, dpi, timings_ms: timings, notes: state.notes })
+}
+
+/// Render a preset, then apply extra appended `PipelineStep`s on top of the printed sheet.
+pub fn render_preset_with_steps(
+    art: PageArtwork,
+    params: PressParams,
+    appended: [PipelineStep],
+    scale: f32,
+    block: bool,
+) -> (RgbImg, RenderInfo) needs { std.sys.Env, std.sys.Fs, std.tasks.Tasks } fails { PapelError } {
+    let (base_srgb, info) = render(art, params, scale, block)?
+    if appended.is_empty() {
+        return (base_srgb, info)
+    }
+    let t0 = std.perf.now_ns()
+    let sub_lin = srgb_to_linear_rgb(params.paper.color)
+    let state = SheetState {
+        sheet_lin: srgb_to_linear_img(base_srgb),
+        artwork_rgb: base_srgb.clone(),
+        plates: [],
+        relief_mask: .None,
+        sheet_relief: .None,
+        scanned_srgb: .Some(base_srgb),
+        substrate_lin: .Some(sub_lin),
+        dpi: info.dpi,
+        ppmm: info.dpi / 25.4f32,
+        scale: info.scale,
+        seed: params.page.seed,
+        block,
+        notes: info.notes.clone(),
+    }
+    for idx in 0..appended.len() {
+        let step_seed = params.page.seed + (idx + 1u64).to_i64() * 10007i64 + 31i64
+        execute_step(mut state, appended[idx], step_seed)?
+    }
+    let final_srgb = match state.scanned_srgb {
+        .Some(sc) => sc
+        .None => linear_to_srgb_img(state.sheet_lin)
+    }
+    info.timings_ms.insert("append", elapsed_ms(t0))
+    (final_srgb, info)
+}
+
+pub fn execute_step(mut state: SheetState, step: PipelineStep, step_seed: i64) needs { std.sys.Env, std.sys.Fs, std.tasks.Tasks } fails { PapelError } {
+    match step {
+        .Substrate(sub) => exec_substrate(mut state, sub, step_seed)
+        .Separate(sep) => exec_separate(mut state, sep)
+        .Screen(sc) => exec_screen(mut state, sc, step_seed)
+        .Transfer(tr) => exec_transfer(mut state, tr, step_seed)
+        .Deposit(dep) => exec_deposit(mut state, dep, step_seed)
+        .SheetFx(fx) => exec_sheet_fx(mut state, fx, step_seed)?
+        .Flatten => {
+            let cur = match state.scanned_srgb {
+                .Some(sc) => sc.clone()
+                .None => linear_to_srgb_img(state.sheet_lin)
+            }
+            state.artwork_rgb = cur
+            state.plates.clear()
+            state.relief_mask = .None
+        }
+    }
+}
+
+priv fn promote_sheet_lin(mut state: SheetState) {
+    if state.scanned_srgb is .Some(sc) {
+        state.sheet_lin = srgb_to_linear_img(sc)
+        state.scanned_srgb = .None
+    }
+}
+
+priv fn effective_substrate_lin(state: SheetState) -> [f32; 3] {
+    match state.substrate_lin {
+        .Some(c) => c
+        .None => srgb_to_linear_rgb([0.96f32, 0.95f32, 0.92f32])
+    }
+}
+
+priv fn exec_substrate(mut state: SheetState, sub: SubstrateStep, seed: i64) needs { std.sys.Env, std.sys.Fs, std.tasks.Tasks } {
+    let pp = PaperParams.default()
+    pp.color = sub.color
+    pp.yellowing = sub.yellowing
+    pp.edge_yellowing = sub.edge_yellowing
+    pp.grain = sub.grain
+    pp.fibres = sub.fibres
+    pp.mottle = sub.mottle
+    pp.mottle_mm = sub.mottle_mm
+    pp.creases = sub.creases
+    pp.specks = sub.specks
+    pp.flecks = sub.flecks
+    pp.hairs = sub.hairs
+    pp.toning = sub.toning
+    pp.show_through = sub.show_through
+    pp.edge_wear = sub.edge_wear
+
+    let w = state.sheet_lin.w
+    let h = state.sheet_lin.h
+    let out = render_paper(h, w, state.ppmm, pp, seed, .None, state.block, false)
+    let sheet = out.img_lin
+    let relief = out.relief
+
+    // Optional horizontal center-fold crease
+    if sub.fold > 1e-4f32 {
+        let rng = rng_for(seed, "fold")
+        let wobble = smooth_noise(h, w, max_f32(10.0f32 * state.ppmm, 3.0f32), 1.0f32, 1.0f32, mut rng)
+        let mid_y = h.to_f32() * 0.5f32
+        let inv_ppmm = 1.0f32 / max_f32(state.ppmm, 0.1f32)
+        for y in 0..h {
+            let row = y * w
+            for x in 0..w {
+                let d_mm = ((y.to_f32() - mid_y) * inv_ppmm + wobble.data[row + x] * 0.35f32).abs()
+                if d_mm < 12.0f32 {
+                    relief.data[row + x] = relief.data[row + x] + 0.65f32 * sub.fold * (-d_mm / 2.2f32).exp()
+                    if d_mm < 0.7f32 {
+                        let crack = 1.0f32 + 0.07f32 * sub.fold * (-(d_mm / 0.14f32) * (d_mm / 0.14f32)).exp()
+                        let j = (row + x) * 3u64
+                        sheet.data[j] = clamp_f32(sheet.data[j] * crack, 0.0f32, 1.2f32)
+                        sheet.data[j + 1u64] = clamp_f32(sheet.data[j + 1u64] * crack, 0.0f32, 1.2f32)
+                        sheet.data[j + 2u64] = clamp_f32(sheet.data[j + 2u64] * crack, 0.0f32, 1.2f32)
+                    }
+                }
+            }
+        }
+    }
+
+    // Record mean substrate reflectance
+    let mr = sheet.channel(0u64).mean_f64().to_f32()
+    let mg = sheet.channel(1u64).mean_f64().to_f32()
+    let mb = sheet.channel(2u64).mean_f64().to_f32()
+    state.substrate_lin = .Some([mr, mg, mb])
+    state.sheet_lin = sheet
+    state.sheet_relief = .Some(relief)
+    state.scanned_srgb = .None
+}
+
+priv fn exec_separate(mut state: SheetState, sep: SeparateStep) needs { std.tasks.Tasks } {
+    state.plates.clear()
+    match sep {
+        .Cmyk { ucr, gcr, black_start, keyline_k, ben_day, ink_colors, ink_density } => {
+            let ic = ink_colors.get("C") ?? [0.0f32, 0.58f32, 0.84f32]
+            let im = ink_colors.get("M") ?? [0.84f32, 0.13f32, 0.45f32]
+            let iy = ink_colors.get("Y") ?? [0.98f32, 0.86f32, 0.10f32]
+            let ik = ink_colors.get("K") ?? [0.10f32, 0.095f32, 0.09f32]
+            let dc = ink_density.get("C") ?? 1.0f32
+            let dm = ink_density.get("M") ?? 1.0f32
+            let dy = ink_density.get("Y") ?? 1.0f32
+            let dk = ink_density.get("K") ?? 1.0f32
+            let (pc, pm, py, pk, kl_opt) = separate_cmyk_plates(
+                state.artwork_rgb, ic, im, iy, ik, dc, dm, dy, dk,
+                max_f32(ucr, gcr), black_start, ben_day, keyline_k, state.ppmm
+            )
+            state.plates.push(Plate { name: "Y", color: iy, coverage: py, density: dy })
+            state.plates.push(Plate { name: "M", color: im, coverage: pm, density: dm })
+            state.plates.push(Plate { name: "C", color: ic, coverage: pc, density: dc })
+            state.plates.push(Plate { name: "K", color: ik, coverage: pk, density: dk })
+            if kl_opt is .Some(kl) {
+                state.plates.push(Plate { name: "K_keyline", color: ik, coverage: kl, density: dk, unscreened: true })
+            }
+        }
+        .SpotDrums { drums } => {
+            let rdrums: Vec<RisoDrum> = []
+            for d in drums {
+                rdrums.push(RisoDrum { name: d.name.clone(), color: d.color, density: d.density })
+            }
+            let covs = separate_riso_drums(state.artwork_rgb, rdrums)
+            for i in 0..drums.len() {
+                state.plates.push(Plate {
+                    name: drums[i].name.clone(),
+                    color: drums[i].color,
+                    coverage: covs[i].clone(),
+                    density: drums[i].density,
+                })
+            }
+        }
+        .Luminance { name, color, density, contrast, gamma, accent_color, accent_name } => {
+            let (main_p, acc_opt) = separate_letterpress_plates(state.artwork_rgb, accent_color)
+            if (contrast - 1.0f32).abs() > 1e-4f32 || (gamma - 1.0f32).abs() > 1e-4f32 {
+                for i in 0..main_p.data.len() {
+                    let v = contrast_shape(main_p.data[i], contrast)
+                    main_p.data[i] = clamp_f32(v, 0.0f32, 1.0f32).pow(gamma)
+                }
+            }
+            state.plates.push(Plate { name: name.clone(), color, coverage: main_p, density })
+            if acc_opt is .Some(ap) {
+                if accent_color is .Some(ac) {
+                    state.plates.push(Plate { name: accent_name.clone(), color: ac, coverage: ap, density })
+                }
+            }
+        }
+    }
+}
+
+priv fn plate_selected(filter: Option<Vec<str>>, name: str, unscreened: bool, is_screen: bool) -> bool {
+    match filter {
+        .Some(list) => {
+            for item in list {
+                if ascii_lower(item) == ascii_lower(name) { return true }
+            }
+            false
+        }
+        .None => !(is_screen && unscreened)
+    }
+}
+
+priv fn exec_screen(mut state: SheetState, sc: ScreenStep, seed: i64) needs { std.tasks.Tasks } {
+    for pi in 0..state.plates.len() {
+        let pname = state.plates[pi].name.clone()
+        let unscr = state.plates[pi].unscreened
+        if !plate_selected(sc.plates, pname, unscr, true) { continue }
+        let cov = state.plates[pi].coverage.clone()
+        let rng = rng_for(seed + pi.to_i64() * 97i64, "pipe_screen:$pname")
+        let next = match sc.method {
+            .AmHalftone { lpi, dot_shape, angle, angles, dot_gain, gain_compensation, dot_roughness_um, min_dot, shadow_plug } => {
+                let ang = match angle {
+                    .Some(a) => a
+                    .None => angles.get(pname) ?? (15.0f32 + pi.to_f32() * 30.0f32)
+                }
+                for i in 0..cov.data.len() {
+                    let c0 = compensate_gain(cov.data[i], dot_gain, gain_compensation)
+                    cov.data[i] = dot_gain_curve(c0, dot_gain)
+                }
+                screen_plate(cov, "am", lpi, ang, dot_shape, state.dpi, state.ppmm, 30.0f32, dot_roughness_um, min_dot, shadow_plug, 0.05f32, 0.04f32, 0.0f32, seed, pname)
+            }
+            .StochasticGrain { grain, lpi } => {
+                screen_riso_grain(cov, lpi, 15.0f32 + pi.to_f32() * 30.0f32, grain, state.dpi, mut rng)
+            }
+            .Dither { algorithm, dot_px, contrast } => {
+                let w = cov.w
+                let h = cov.h
+                for i in 0..cov.data.len() { cov.data[i] = contrast_shape(cov.data[i], contrast) }
+                let dp = clamp_f32(dot_px, 1.0f32, 6.0f32)
+                let gw = max_u64((w.to_f32() / dp).round().to_u64(), 4u64)
+                let gh = max_u64((h.to_f32() / dp).round().to_u64(), 4u64)
+                let low = resize_cov(cov, gw, gh)
+                let bits = dither_1bit(low, algorithm)
+                upsample_dithered_dots(bits, w, h, dp)
+            }
+            .ThresholdCrush { contrast, gamma, threshold, midtone_breakup } => {
+                let res = run_xerox_generations(cov, 1u64, contrast, gamma, threshold, midtone_breakup, 0.15f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, state.ppmm, seed)
+                res.toner
+            }
+            .Flat { threshold, softness } => {
+                match threshold {
+                    .Some(thr) => {
+                        for i in 0..cov.data.len() {
+                            cov.data[i] = smoothstep_f32(thr - softness, thr + softness, cov.data[i])
+                        }
+                        cov
+                    }
+                    .None => cov
+                }
+            }
+        }
+        state.plates[pi].coverage = next
+    }
+}
+
+priv fn exec_transfer(mut state: SheetState, tr: TransferStep, seed: i64) needs { std.tasks.Tasks } {
+    let um2px = state.ppmm * 1e-3f32
+    for pi in 0..state.plates.len() {
+        let pname = state.plates[pi].name.clone()
+        if !plate_selected(tr.plates, pname, false, false) { continue }
+        let rng = rng_for(seed + pi.to_i64() * 131i64, "pipe_transfer:$pname")
+        let cov = state.plates[pi].coverage.clone()
+        let w = cov.w
+        let h = cov.h
+        let n = w * h
+
+        if tr.ink_bleed is .Some(ib) {
+            let s1 = max_f32(ib.bleed_um * um2px * 0.55f32, 0.35f32)
+            let s2 = max_f32(ib.bleed_um * um2px * 1.65f32, 0.8f32)
+            let b1 = gaussian_filter_gray(cov, s1, .Constant(0.0f32))
+            let b2 = gaussian_filter_gray(cov, s2, .Constant(0.0f32))
+            let wick = smooth_noise(h, w, max_f32(0.18f32 * state.ppmm, 0.6f32), 0.55f32, 1.92f32, mut rng)
+            for i in 0..n {
+                let halo = max_f32(b2.data[i] - cov.data[i], 0.0f32) * ib.fiber_wick * clamp_f32(0.6f32 + 0.5f32 * wick.data[i], 0.0f32, 1.5f32)
+                cov.data[i] = clamp_f32(max_f32(cov.data[i], b1.data[i] * 0.92f32) + halo, 0.0f32, 1.0f32)
+            }
+        }
+
+        if tr.squash_halo is .Some(sh) {
+            let bl = gaussian_filter_gray(cov, max_f32(sh.rim_width_um * um2px, 0.45f32), .Constant(0.0f32))
+            let dm = match state.plates[pi].density_mod {
+                .Some(existing) => existing.clone()
+                .None => GrayImg.filled(w, h, 1.0f32)
+            }
+            for i in 0..n {
+                let o = cov.data[i]
+                let rim = clamp_f32(o - bl.data[i], 0.0f32, 1.0f32)
+                dm.data[i] = dm.data[i] * clamp_f32(1.0f32 - 0.25f32 * sh.strength * o + 1.4f32 * sh.strength * rim, 0.35f32, 2.2f32)
+            }
+            state.plates[pi].density_mod = .Some(dm)
+        }
+
+        if tr.woodgrain is .Some(wg) {
+            let mask = build_woodgrain_mask(h, w, state.ppmm, wg.angle_deg, mut rng)
+            let solid_det = fast_blur_gray(cov, max_f32(0.35f32 * state.ppmm, 1.0f32), .Constant(0.0f32))
+            for i in 0..n {
+                let sw = smoothstep_f32(0.55f32, 0.92f32, solid_det.data[i])
+                let pore = mask.data[i] * sw * wg.strength
+                cov.data[i] = cov.data[i] * (1.0f32 - 0.42f32 * pore)
+            }
+        }
+
+        if tr.ink_lay is .Some(il) {
+            let bin = Vec.filled<u8>(n, 0u8)
+            for i in 0..n { if cov.data[i] > 0.5f32 { bin[i] = 1u8 } }
+            let edt = distance_transform_edt(bin, w, h)
+            let sw = solid_interior_weight(edt, state.ppmm)
+            let dm = match state.plates[pi].density_mod {
+                .Some(existing) => existing.clone()
+                .None => solid_density_map(edt, state.ppmm, 1.0f32, il.solid_density)
+            }
+            apply_solid_mottle(mut dm, sw, il.solid_mottle, il.mottle_mm, state.ppmm, mut rng)
+            apply_pinholes(mut cov, sw, il.pinholes, il.pinhole_clustering, state.ppmm, mut rng)
+            if il.starvation > 1e-4f32 {
+                let st = streaks_1d(h, w, il.starvation_dir, state.ppmm, mut rng)
+                for i in 0..n { dm.data[i] = dm.data[i] * (1.0f32 - il.starvation * st.data[i]) }
+            }
+            state.plates[pi].density_mod = .Some(dm)
+        }
+
+        if tr.misregister is .Some(ms) {
+            let lookup_name = if pname == "K_keyline" { "K" } else { pname }
+            let off = ms.offsets_um.get(lookup_name) ?? (ms.offset_um ?? [0.0f32, 0.0f32])
+            let jx = if ms.jitter_um > 1e-3f32 { rng.range_f32(-ms.jitter_um, ms.jitter_um) } else { 0.0f32 }
+            let jy = if ms.jitter_um > 1e-3f32 { rng.range_f32(-ms.jitter_um, ms.jitter_um) } else { 0.0f32 }
+            let dx = (off[0] + jx) * um2px
+            let dy = (off[1] + jy) * um2px
+            cov = shift_gray_par(cov, dx, dy, .Nearest)
+            if state.plates[pi].density_mod is .Some(dm) {
+                state.plates[pi].density_mod = .Some(shift_gray_par(dm.clone(), dx, dy, .Nearest))
+            }
+        }
+
+        state.plates[pi].coverage = cov
+    }
+}
+
+priv fn exec_deposit(mut state: SheetState, dep: DepositStep, seed: i64) needs { std.tasks.Tasks } {
+    promote_sheet_lin(mut state)
+    let w = state.sheet_lin.w
+    let h = state.sheet_lin.h
+    let n = w * h
+
+    match dep.mode {
+        .Translucent { overprint_multiply, ink_grain, trapping } => {
+            let om = clamp_f32(overprint_multiply, 0.0f32, 1.0f32)
+            let trap = clamp_f32(trapping, 0.2f32, 1.0f32)
+            let wet = GrayImg.zeros(w, h)
+            for pi in 0..state.plates.len() {
+                let pl = state.plates[pi]
+                let rng = rng_for(seed + pi.to_i64() * 53i64, "deposit:${pl.name}")
+                let ig: Option<GrayImg> = if ink_grain > 1e-4f32 {
+                    .Some(smooth_noise(h, w, max_f32(0.09f32 * state.ppmm, 0.5f32), 1.0f32, 1.0f32, mut rng))
+                } else {
+                    .None
+                }
+                let lut = InkTransmittanceLut.from_srgb(pl.color)
+                for i in 0..n {
+                    let raw_c = clamp_f32(pl.coverage.data[i], 0.0f32, 1.0f32)
+                    if raw_c <= 1e-5f32 { continue }
+                    let cv = raw_c * (1.0f32 - (1.0f32 - trap) * clamp_f32(wet.data[i], 0.0f32, 1.0f32))
+                    wet.data[i] = min_f32(wet.data[i] + 0.85f32 * cv, 1.5f32)
+                    let d = pl.density
+                    if pl.density_mod is .Some(dm) { d = d * dm.data[i] }
+                    if ig is .Some(g) { d = d * clamp_f32(1.0f32 + ink_grain * g.data[i], 0.35f32, 2.0f32) }
+                    let t = lut.eval(clamp_f32(d, 0.05f32, 3.0f32))
+                    let j = i * 3u64
+                    for c in 0..3u64 {
+                        let px = state.sheet_lin.data[j + c]
+                        let mult = px * (1.0f32 - cv * (1.0f32 - t[c]))
+                        let opq = px * (1.0f32 - cv) + t[c] * cv
+                        state.sheet_lin.data[j + c] = om * mult + (1.0f32 - om) * opq
+                    }
+                }
+            }
+        }
+        .DebossRelief { depth, width_um, light_angle_deg, plate_pressure_var, pressure_mm } => {
+            let rel_mask = match state.relief_mask {
+                .Some(rm) => rm.clone()
+                .None => GrayImg.zeros(w, h)
+            }
+            for pi in 0..state.plates.len() {
+                let pl = state.plates[pi]
+                let rng = rng_for(seed + pi.to_i64() * 71i64, "deboss:${pl.name}")
+                let pvar: Option<GrayImg> = if plate_pressure_var > 1e-4f32 {
+                    .Some(smooth_noise(h, w, max_f32(pressure_mm * state.ppmm, 3.0f32), 1.0f32, 1.0f32, mut rng))
+                } else {
+                    .None
+                }
+                let lut = InkTransmittanceLut.from_srgb(pl.color)
+                for i in 0..n {
+                    let cv = clamp_f32(pl.coverage.data[i], 0.0f32, 1.0f32)
+                    if cv <= 1e-5f32 { continue }
+                    if cv > rel_mask.data[i] { rel_mask.data[i] = cv }
+                    let d = pl.density
+                    if pl.density_mod is .Some(dm) { d = d * dm.data[i] }
+                    if pvar is .Some(pv) { d = d * clamp_f32(1.0f32 + plate_pressure_var * pv.data[i], 0.45f32, 1.65f32) }
+                    let t = lut.eval(clamp_f32(d, 0.05f32, 3.0f32))
+                    let j = i * 3u64
+                    state.sheet_lin.data[j] = state.sheet_lin.data[j] * (1.0f32 - cv * (1.0f32 - t[0]))
+                    state.sheet_lin.data[j + 1u64] = state.sheet_lin.data[j + 1u64] * (1.0f32 - cv * (1.0f32 - t[1]))
+                    state.sheet_lin.data[j + 2u64] = state.sheet_lin.data[j + 2u64] * (1.0f32 - cv * (1.0f32 - t[2]))
+                }
+            }
+            apply_deboss_relief(mut state.sheet_lin, rel_mask, depth, width_um, light_angle_deg, state.ppmm)
+            state.relief_mask = .Some(rel_mask)
+        }
+    }
+    if dep.clear_plates { state.plates.clear() }
+}
+
+priv fn infer_ink_from_sheet(sheet_lin: RgbImg, sub_lin: [f32; 3]) -> (GrayImg, RgbImg) {
+    let w = sheet_lin.w
+    let h = sheet_lin.h
+    let n = w * h
+    let ink = GrayImg.zeros(w, h)
+    let tint = RgbImg.zeros(w, h)
+    for i in 0..n {
+        let j = i * 3u64
+        let dr = max_f32(sub_lin[0] - sheet_lin.data[j], 0.0f32)
+        let dg = max_f32(sub_lin[1] - sheet_lin.data[j + 1u64], 0.0f32)
+        let db = max_f32(sub_lin[2] - sheet_lin.data[j + 2u64], 0.0f32)
+        let l1 = (dr + dg + db) / 3.0f32
+        let wgt = smoothstep_f32(0.045f32, 0.16f32, l1)
+        ink.data[i] = clamp_f32(wgt * (l1 * 2.4f32), 0.0f32, 1.0f32)
+        tint.data[j] = clamp_f32(sheet_lin.data[j] / max_f32(sub_lin[0], 0.05f32), 0.02f32, 1.0f32)
+        tint.data[j + 1u64] = clamp_f32(sheet_lin.data[j + 1u64] / max_f32(sub_lin[1], 0.05f32), 0.02f32, 1.0f32)
+        tint.data[j + 2u64] = clamp_f32(sheet_lin.data[j + 2u64] / max_f32(sub_lin[2], 0.05f32), 0.02f32, 1.0f32)
+    }
+    (ink, tint)
+}
+
+priv fn exec_sheet_fx(mut state: SheetState, fx: SheetFxStep, seed: i64) needs { std.tasks.Tasks } fails { PapelError } {
+    let w = state.sheet_lin.w
+    let h = state.sheet_lin.h
+    let n = w * h
+    let sub_lin = effective_substrate_lin(state)
+
+    if fx.roller_marks is .Some(rm) {
+        promote_sheet_lin(mut state)
+        let (ink, tint) = infer_ink_from_sheet(state.sheet_lin, sub_lin)
+        let rng = rng_for(seed, "fx_roller")
+        if rm.smudge > 1e-4f32 {
+            apply_soy_smudge(mut state.sheet_lin, ink, tint, rm.smudge, state.ppmm, mut rng)
+        }
+        if rm.strength > 1e-4f32 {
+            apply_roller_marks(mut state.sheet_lin, ink, tint, rm.strength, state.ppmm)
+        }
+    }
+
+    if fx.thermal_head is .Some(th) {
+        promote_sheet_lin(mut state)
+        let (ink, _) = infer_ink_from_sheet(state.sheet_lin, sub_lin)
+        let rng = rng_for(seed, "fx_thermal")
+        let gw = max_u64((w.to_f32() / max_f32(th.dot_px, 1.0f32)).round().to_u64(), 4u64)
+        let gh = max_u64((h.to_f32() / max_f32(th.dot_px, 1.0f32)).round().to_u64(), 4u64)
+        let row_gain = Vec.filled<f32>(gh, 1.0f32)
+        for y in 0..gh {
+            row_gain[y] = clamp_f32(1.0f32 + th.heat_banding * 0.25f32 * rng.normal_f32(), 0.55f32, 1.35f32)
+        }
+        let col_gain = Vec.filled<f32>(gw, 1.0f32)
+        let scnt = min_u64(rng.poisson(th.nozzle_streaks.to_f64() * (gw.to_f64() / 36.0)), gw / 4u64)
+        for _ in 0..scnt {
+            let cx = rng.below(gw)
+            col_gain[cx] = rng.range_f32(0.25f32, 0.55f32)
+        }
+        let sx = gw.to_f32() / max_f32(w.to_f32(), 1.0f32)
+        let sy = gh.to_f32() / max_f32(h.to_f32(), 1.0f32)
+        for y in 0..h {
+            let gy = min_u64((y.to_f32() * sy).floor().to_u64(), gh - 1u64)
+            let rg = row_gain[gy]
+            let row = y * w
+            for x in 0..w {
+                let idx = row + x
+                let iv = ink.data[idx]
+                if iv <= 0.02f32 { continue }
+                let gx = min_u64((x.to_f32() * sx).floor().to_u64(), gw - 1u64)
+                let gain = clamp_f32(rg * col_gain[gx] * (1.0f32 - 0.25f32 * th.fade), 0.20f32, 1.35f32)
+                let j = idx * 3u64
+                for c in 0..3u64 {
+                    let ratio = clamp_f32(state.sheet_lin.data[j + c] / max_f32(sub_lin[c], 0.05f32), 0.002f32, 1.0f32)
+                    state.sheet_lin.data[j + c] = sub_lin[c] * ratio.pow(gain)
+                }
+            }
+        }
+    }
+
+    if fx.deboss_sheet is .Some(db) {
+        promote_sheet_lin(mut state)
+        let mask = match state.relief_mask {
+            .Some(rm) => rm.clone()
+            .None => {
+                let (ink, _) = infer_ink_from_sheet(state.sheet_lin, sub_lin)
+                ink
+            }
+        }
+        apply_deboss_relief(mut state.sheet_lin, mask, db.depth, db.width_um, db.light_angle_deg, state.ppmm)
+    }
+
+    if fx.xerox_copy is .Some(xr) {
+        let src_srgb = match state.scanned_srgb {
+            .Some(sc) => sc.clone()
+            .None => linear_to_srgb_img(state.sheet_lin)
+        }
+        let lum = rgb_to_luminance(src_srgb)
+        let p95 = max_f32(percentile_f32(lum.data, 95.0), 0.25f32)
+        let init = GrayImg.zeros(w, h)
+        for i in 0..n {
+            init.data[i] = clamp_f32(1.0f32 - lum.data[i] / p95, 0.0f32, 1.0f32)
+        }
+        let res = run_xerox_generations(
+            init, xr.generations, xr.contrast, xr.gamma, xr.threshold, xr.midtone_breakup,
+            xr.toner_mottle, xr.speckle, xr.streaks, xr.border_shadow, xr.skew_per_gen_deg, state.ppmm, seed
+        )
+        let rng = rng_for(seed, "xerox_bond")
+        let bond_lin = srgb_to_linear_rgb(xr.paper_color)
+        let g1 = smooth_noise(h, w, max_f32(0.12f32 * state.ppmm, 0.5f32), 1.0f32, 1.0f32, mut rng)
+        let toner_lin = srgb_to_linear_rgb(xr.toner_color)
+        let out = RgbImg.zeros(w, h)
+        for i in 0..n {
+            let t = clamp_f32(res.toner.data[i], 0.0f32, 1.0f32)
+            let bmod = 1.0f32 + 0.018f32 * g1.data[i]
+            let j = i * 3u64
+            for c in 0..3u64 {
+                let p = clamp_f32(bond_lin[c] * bmod, 0.0f32, 1.2f32)
+                let tc = if xr.color_ghost > 1e-4f32 {
+                    lerp_f32(toner_lin[c], srgb_to_linear_val(src_srgb.data[j + c]) * 0.45f32, xr.color_ghost)
+                } else {
+                    toner_lin[c]
+                }
+                out.data[j + c] = p * (1.0f32 - t) + tc * (0.85f32 + 0.15f32 * p) * t
+            }
+        }
+        state.sheet_lin = out
+        state.substrate_lin = .Some(bond_lin)
+        state.scanned_srgb = .None
+    }
+
+    if fx.scan is .Some(sf) {
+        promote_sheet_lin(mut state)
+        let sp = ScanParams.default()
+        sp.blur_um = sf.blur_um
+        sp.noise = sf.noise
+        sp.noise_px = sf.noise_px
+        sp.chroma_noise = sf.chroma_noise
+        sp.skew_deg = sf.skew_deg
+        sp.lighting_falloff = sf.lighting_falloff
+        sp.lighting_angle_deg = sf.lighting_angle_deg
+        sp.edge_shade = sf.edge_shade
+        sp.jpeg_quality = sf.jpeg_quality
+        sp.grey = sf.grey
+        let scanned = scan_stage(state.sheet_lin, state.sheet_relief, .None, sp, state.ppmm, state.scale, seed, state.block)?
+        state.scanned_srgb = .Some(scanned)
+    }
+}

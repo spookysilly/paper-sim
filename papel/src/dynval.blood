@@ -1,0 +1,714 @@
+namespace papel
+
+/// Unified dynamic value tree for YAML and JSON configs, presets, specs, recipes, and CLI reports.
+pub enum DynVal {
+    Null,
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    Str(str),
+    Seq(Vec<DynVal>),
+    Map(std.OrderedMap<str, DynVal>),
+}
+
+pub fn DynVal.empty_map() -> DynVal {
+    DynVal.Map(std.OrderedMap.new<str, DynVal>())
+}
+
+pub fn DynVal.empty_seq() -> DynVal {
+    DynVal.Seq([])
+}
+
+pub fn DynVal.is_null(v: DynVal) -> bool {
+    v is .Null
+}
+
+pub fn DynVal.as_bool(v: DynVal) -> Option<bool> {
+    match v {
+        .Bool(b) => .Some(b)
+        .Int(n) => .Some(n != 0i64)
+        .Str(s) => {
+            let l = ascii_lower(s.trim())
+            if l == "true" || l == "yes" || l == "on" || l == "1" { .Some(true) }
+            else if l == "false" || l == "no" || l == "off" || l == "0" { .Some(false) }
+            else { .None }
+        }
+        _ => .None
+    }
+}
+
+pub fn DynVal.as_i64(v: DynVal) -> Option<i64> {
+    match v {
+        .Int(n) => .Some(n)
+        .Float(f) => if f.is_finite() { .Some(f.round().to_i64()) } else { .None }
+        .Str(s) => try { .Some(std.num.parse_i64(s.trim())?) } catch { _ => .None }
+        _ => .None
+    }
+}
+
+pub fn DynVal.as_u64(v: DynVal) -> Option<u64> {
+    match v.as_i64() {
+        .Some(n) if n >= 0i64 => .Some(n.to_u64())
+        _ => .None
+    }
+}
+
+pub fn DynVal.as_f64(v: DynVal) -> Option<f64> {
+    match v {
+        .Float(f) => .Some(f)
+        .Int(n) => .Some(n.to_f64())
+        .Str(s) => try { .Some(std.num.parse_f64(s.trim())?) } catch { _ => .None }
+        _ => .None
+    }
+}
+
+pub fn DynVal.as_f32(v: DynVal) -> Option<f32> {
+    match v.as_f64() {
+        .Some(f) => .Some(f.to_f32())
+        .None => .None
+    }
+}
+
+pub fn DynVal.as_str_owned(v: DynVal) -> Option<str> {
+    match v {
+        .Str(s) => .Some(s.clone())
+        .Int(n) => .Some("$n")
+        .Float(f) => .Some(format_f64_clean(f))
+        .Bool(b) => .Some(if b { "true" } else { "false" })
+        _ => .None
+    }
+}
+
+pub fn DynVal.get_view(v: DynVal, key: str) -> Option<view DynVal> from { v } {
+    match v {
+        .Map(m) => m.get_view(key)
+        _ => .None
+    }
+}
+
+pub fn DynVal.get_cloned(v: DynVal, key: str) -> Option<DynVal> {
+    match v {
+        .Map(m) => m.get_cloned(key)
+        _ => .None
+    }
+}
+
+pub fn DynVal.get_f32_or(v: DynVal, key: str, fallback: f32) -> f32 {
+    match v.get_view(key) {
+        .Some(child) => child.as_f32() ?? fallback
+        .None => fallback
+    }
+}
+
+pub fn DynVal.get_f64_or(v: DynVal, key: str, fallback: f64) -> f64 {
+    match v.get_view(key) {
+        .Some(child) => child.as_f64() ?? fallback
+        .None => fallback
+    }
+}
+
+pub fn DynVal.get_i64_or(v: DynVal, key: str, fallback: i64) -> i64 {
+    match v.get_view(key) {
+        .Some(child) => child.as_i64() ?? fallback
+        .None => fallback
+    }
+}
+
+pub fn DynVal.get_u64_or(v: DynVal, key: str, fallback: u64) -> u64 {
+    match v.get_view(key) {
+        .Some(child) => child.as_u64() ?? fallback
+        .None => fallback
+    }
+}
+
+pub fn DynVal.get_bool_or(v: DynVal, key: str, fallback: bool) -> bool {
+    match v.get_view(key) {
+        .Some(child) => child.as_bool() ?? fallback
+        .None => fallback
+    }
+}
+
+pub fn DynVal.get_str_or(v: DynVal, key: str, fallback: str) -> str {
+    match v.get_view(key) {
+        .Some(child) => child.as_str_owned() ?? fallback
+        .None => fallback
+    }
+}
+
+pub fn DynVal.as_rgb(v: DynVal) -> Option<[f32; 3]> {
+    match v {
+        .Str(s) => try { .Some(parse_color_spec(s)?) } catch { _ => .None }
+        .Seq(xs) if xs.len() == 3u64 => {
+            let r = xs[0].as_f64() ?? -1.0
+            let g = xs[1].as_f64() ?? -1.0
+            let b = xs[2].as_f64() ?? -1.0
+            if r < 0.0 || g < 0.0 || b < 0.0 { return .None }
+            let scale = if r > 1.0 || g > 1.0 || b > 1.0 { 1.0 / 255.0 } else { 1.0 }
+            .Some([
+                clamp_f32((r * scale).to_f32(), 0.0f32, 1.0f32),
+                clamp_f32((g * scale).to_f32(), 0.0f32, 1.0f32),
+                clamp_f32((b * scale).to_f32(), 0.0f32, 1.0f32),
+            ])
+        }
+        _ => .None
+    }
+}
+
+pub fn DynVal.get_rgb_or(v: DynVal, key: str, fallback: [f32; 3]) -> [f32; 3] {
+    match v.get_view(key) {
+        .Some(child) => child.as_rgb() ?? fallback
+        .None => fallback
+    }
+}
+
+pub fn DynVal.as_vec2_f32(v: DynVal) -> Option<[f32; 2]> {
+    match v {
+        .Seq(xs) if xs.len() == 2u64 => {
+            let a = xs[0].as_f32()
+            let b = xs[1].as_f32()
+            match (a, b) {
+                (.Some(x), .Some(y)) => .Some([x, y])
+                _ => .None
+            }
+        }
+        _ => .None
+    }
+}
+
+pub fn DynVal.as_vec_f32(v: DynVal) -> Vec<f32> {
+    match v {
+        .Seq(xs) => {
+            let out = Vec.with_capacity<f32>(xs.len())
+            for x in xs {
+                if x.as_f32() is .Some(f) { out.push(f) }
+            }
+            out
+        }
+        _ => []
+    }
+}
+
+pub fn DynVal.as_vec_str(v: DynVal) -> Vec<str> {
+    match v {
+        .Seq(xs) => {
+            let out = Vec.with_capacity<str>(xs.len())
+            for x in xs {
+                if x.as_str_owned() is .Some(s) { out.push(s) }
+            }
+            out
+        }
+        _ => []
+    }
+}
+
+pub fn DynVal.map_insert(mut v: DynVal, move key: str, move val: DynVal) {
+    let old = std.mem.replace(mut v, .Null)
+    v = match move old {
+        .Map(m) => {
+            m.insert(move key, move val)
+            .Map(m)
+        }
+        other => other
+    }
+}
+
+// ============================================================================
+// YAML -> DynVal
+// ============================================================================
+
+pub fn parse_yaml_val(input: str) -> DynVal fails { PapelError } {
+    if input.trim().is_empty() { return .Null }
+    let doc = try { yaml.parse(input)? } catch { e => fail err("YAML parse error: $e") }
+    let .Some(root) = doc.root_id() else { return .Null }
+    yaml_node_to_dyn(doc, root, 0u64)
+}
+
+priv fn yaml_node_to_dyn(doc: yaml.Doc, id: yaml.NodeId, depth: u64) -> DynVal {
+    if depth > 64u64 { return .Null }
+    match doc.kind(id) {
+        .Doc => {
+            match doc.first_child(id) {
+                .Some(c) => yaml_node_to_dyn(doc, c, depth + 1u64)
+                .None => .Null
+            }
+        }
+        .Alias => {
+            match doc.resolve(id) {
+                .Some(target) => yaml_node_to_dyn(doc, target, depth + 1u64)
+                .None => .Null
+            }
+        }
+        .Scalar => {
+            let style = doc.scalar_style(id)
+            if style is .Plain {
+                if doc.is_null(id) { return .Null }
+                if doc.as_bool(id) is .Some(b) { return .Bool(b) }
+                if doc.as_i64(id) is .Some(n) { return .Int(n) }
+                if doc.as_f64(id) is .Some(f) { return .Float(f) }
+            }
+            let s = doc.as_str(id) ?? ""
+            .Str(s)
+        }
+        .Seq => {
+            let out: Vec<DynVal> = []
+            let cur = doc.first_child(id)
+            while cur is .Some(cid) {
+                out.push(yaml_node_to_dyn(doc, cid, depth + 1u64))
+                cur = doc.next_child(id, cid)
+            }
+            .Seq(out)
+        }
+        .Map => {
+            let m = std.OrderedMap.new<str, DynVal>()
+            let cur = doc.first_child(id)
+            while cur is .Some(kid) {
+                let next_v = doc.next_child(id, kid)
+                let .Some(vid) = next_v else { break }
+                let k_dyn = yaml_node_to_dyn(doc, kid, depth + 1u64)
+                let k_str = k_dyn.as_str_owned() ?? ""
+                let v_dyn = yaml_node_to_dyn(doc, vid, depth + 1u64)
+                m.insert(move k_str, move v_dyn)
+                cur = doc.next_child(id, vid)
+            }
+            .Map(m)
+        }
+    }
+}
+
+// ============================================================================
+// JSON -> DynVal (fast, strict recursive-descent parser for refstats, pins, index.jsonl)
+// ============================================================================
+
+pub fn parse_json_val(input: str) -> DynVal fails { PapelError } {
+    let bytes: [u8] = input
+    let pos: u64 = 0u64
+    let v = json_parse_value(bytes, mut pos, 0u64)?
+    json_skip_ws(bytes, mut pos)
+    if pos < bytes.len() {
+        fail err("trailing characters in JSON at byte $pos")
+    }
+    v
+}
+
+priv fn json_skip_ws(b: [u8], mut pos: u64) {
+    while pos < b.len() {
+        let c = b[pos]
+        if c == 32u8 || c == 9u8 || c == 10u8 || c == 13u8 {
+            pos = pos + 1u64
+        } else {
+            break
+        }
+    }
+}
+
+priv fn json_parse_value(b: [u8], mut pos: u64, depth: u64) -> DynVal fails { PapelError } {
+    if depth > 64u64 { fail err("JSON nesting depth exceeded") }
+    json_skip_ws(b, mut pos)
+    if pos >= b.len() { fail err("unexpected end of JSON") }
+    let c = b[pos]
+    if c == 123u8 { // '{'
+        pos = pos + 1u64
+        let m = std.OrderedMap.new<str, DynVal>()
+        json_skip_ws(b, mut pos)
+        if pos < b.len() && b[pos] == 125u8 {
+            pos = pos + 1u64
+            return .Map(m)
+        }
+        loop {
+            json_skip_ws(b, mut pos)
+            if pos >= b.len() || b[pos] != 34u8 { fail err("expected JSON object key string at $pos") }
+            let key = json_parse_string(b, mut pos)?
+            json_skip_ws(b, mut pos)
+            if pos >= b.len() || b[pos] != 58u8 { fail err("expected ':' in JSON object at $pos") }
+            pos = pos + 1u64
+            let val = json_parse_value(b, mut pos, depth + 1u64)?
+            m.insert(move key, move val)
+            json_skip_ws(b, mut pos)
+            if pos >= b.len() { fail err("unterminated JSON object") }
+            if b[pos] == 44u8 {
+                pos = pos + 1u64
+                continue
+            }
+            if b[pos] == 125u8 {
+                pos = pos + 1u64
+                break .Map(m)
+            }
+            fail err("expected ',' or '}' in JSON object at $pos")
+        }
+    } else if c == 91u8 { // '['
+        pos = pos + 1u64
+        let seq: Vec<DynVal> = []
+        json_skip_ws(b, mut pos)
+        if pos < b.len() && b[pos] == 93u8 {
+            pos = pos + 1u64
+            return .Seq(seq)
+        }
+        loop {
+            let val = json_parse_value(b, mut pos, depth + 1u64)?
+            seq.push(move val)
+            json_skip_ws(b, mut pos)
+            if pos >= b.len() { fail err("unterminated JSON array") }
+            if b[pos] == 44u8 {
+                pos = pos + 1u64
+                continue
+            }
+            if b[pos] == 93u8 {
+                pos = pos + 1u64
+                break .Seq(seq)
+            }
+            fail err("expected ',' or ']' in JSON array at $pos")
+        }
+    } else if c == 34u8 { // '"'
+        .Str(json_parse_string(b, mut pos)?)
+    } else if c == 116u8 { // true
+        if pos + 4u64 <= b.len() && b[pos + 1u64] == 114u8 && b[pos + 2u64] == 117u8 && b[pos + 3u64] == 101u8 {
+            pos = pos + 4u64
+            .Bool(true)
+        } else {
+            fail err("invalid JSON token at $pos")
+        }
+    } else if c == 102u8 { // false
+        if pos + 5u64 <= b.len() && b[pos + 1u64] == 97u8 && b[pos + 2u64] == 108u8 && b[pos + 3u64] == 115u8 && b[pos + 4u64] == 101u8 {
+            pos = pos + 5u64
+            .Bool(false)
+        } else {
+            fail err("invalid JSON token at $pos")
+        }
+    } else if c == 110u8 { // null
+        if pos + 4u64 <= b.len() && b[pos + 1u64] == 117u8 && b[pos + 2u64] == 108u8 && b[pos + 3u64] == 108u8 {
+            pos = pos + 4u64
+            .Null
+        } else {
+            fail err("invalid JSON token at $pos")
+        }
+    } else {
+        json_parse_number(b, mut pos)?
+    }
+}
+
+priv fn json_parse_string(b: [u8], mut pos: u64) -> str fails { PapelError } {
+    pos = pos + 1u64 // skip opening '"'
+    let out = std.bytes.Bytes.new()
+    while pos < b.len() {
+        let c = b[pos]
+        if c == 34u8 {
+            pos = pos + 1u64
+            return try { out.to_str()? } catch { _ => fail err("invalid UTF-8 in JSON string") }
+        }
+        if c == 92u8 { // '\'
+            pos = pos + 1u64
+            if pos >= b.len() { fail err("unterminated JSON escape") }
+            let e = b[pos]
+            pos = pos + 1u64
+            if e == 34u8 { out.push_byte(34u8) }
+            else if e == 92u8 { out.push_byte(92u8) }
+            else if e == 47u8 { out.push_byte(47u8) }
+            else if e == 98u8 { out.push_byte(8u8) }
+            else if e == 102u8 { out.push_byte(12u8) }
+            else if e == 110u8 { out.push_byte(10u8) }
+            else if e == 114u8 { out.push_byte(13u8) }
+            else if e == 116u8 { out.push_byte(9u8) }
+            else if e == 117u8 {
+                if pos + 4u64 > b.len() { fail err("truncated \\u escape") }
+                let cp = parse_hex4(b, pos)?
+                pos = pos + 4u64
+                if cp >= 0xd800u32 && cp <= 0xdbffu32 && pos + 6u64 <= b.len() && b[pos] == 92u8 && b[pos + 1u64] == 117u8 {
+                    let lo = parse_hex4(b, pos + 2u64)?
+                    if lo >= 0xdc00u32 && lo <= 0xdfffu32 {
+                        pos = pos + 6u64
+                        let full = 0x10000u32 + ((cp - 0xd800u32) << 10u32) + (lo - 0xdc00u32)
+                        push_utf8_cp(mut out, full)
+                    } else {
+                        push_utf8_cp(mut out, cp)
+                    }
+                } else {
+                    push_utf8_cp(mut out, cp)
+                }
+            } else {
+                fail err("unknown JSON escape at $pos")
+            }
+        } else {
+            out.push_byte(c)
+            pos = pos + 1u64
+        }
+    }
+    fail err("unterminated JSON string")
+}
+
+priv fn parse_hex4(b: [u8], pos: u64) -> u32 fails { PapelError } {
+    let acc: u32 = 0u32
+    for i in 0..4u64 {
+        let c = b[pos + i]
+        let d: u32 = if c >= 48u8 && c <= 57u8 { (c - 48u8).to_u32() }
+            else if c >= 65u8 && c <= 70u8 { (c - 55u8).to_u32() }
+            else if c >= 97u8 && c <= 102u8 { (c - 87u8).to_u32() }
+            else { fail err("invalid hex digit in \\u escape") }
+        acc = (acc << 4u32) | d
+    }
+    acc
+}
+
+pub fn push_utf8_cp(mut out: std.bytes.Bytes, cp: u32) {
+    if cp < 0x80u32 {
+        out.push_byte(cp.to_u8())
+    } else if cp < 0x800u32 {
+        out.push_byte((0xc0u32 | (cp >> 6u32)).to_u8())
+        out.push_byte((0x80u32 | (cp & 0x3fu32)).to_u8())
+    } else if cp < 0x10000u32 {
+        out.push_byte((0xe0u32 | (cp >> 12u32)).to_u8())
+        out.push_byte((0x80u32 | ((cp >> 6u32) & 0x3fu32)).to_u8())
+        out.push_byte((0x80u32 | (cp & 0x3fu32)).to_u8())
+    } else {
+        out.push_byte((0xf0u32 | (cp >> 18u32)).to_u8())
+        out.push_byte((0x80u32 | ((cp >> 12u32) & 0x3fu32)).to_u8())
+        out.push_byte((0x80u32 | ((cp >> 6u32) & 0x3fu32)).to_u8())
+        out.push_byte((0x80u32 | (cp & 0x3fu32)).to_u8())
+    }
+}
+
+priv fn json_parse_number(b: [u8], mut pos: u64) -> DynVal fails { PapelError } {
+    let start = pos
+    let is_float = false
+    if pos < b.len() && b[pos] == 45u8 { pos = pos + 1u64 }
+    while pos < b.len() {
+        let c = b[pos]
+        if c >= 48u8 && c <= 57u8 {
+            pos = pos + 1u64
+        } else if c == 46u8 || c == 101u8 || c == 69u8 || c == 43u8 || c == 45u8 {
+            is_float = true
+            pos = pos + 1u64
+        } else {
+            break
+        }
+    }
+    if pos == start { fail err("expected JSON number at $pos") }
+    let slice = try { std.text.from_utf8_slice(b[start..pos])? } catch { _ => fail err("invalid number bytes") }
+    if !is_float {
+        let parsed: Option<i64> = try { Option.Some(std.num.parse_i64(slice)?) } catch { _ => Option.None }
+        if parsed is .Some(n) {
+            return .Int(n)
+        }
+    }
+    let f = parse_f64_str(slice)?
+    .Float(f)
+}
+
+// ============================================================================
+// DynVal -> JSON & YAML Emitters
+// ============================================================================
+
+pub fn format_f64_clean(v: f64) -> str {
+    if !v.is_finite() { return "null" }
+    if v == 0.0 { return "0.0" }
+    "$v"
+}
+
+pub fn DynVal.to_json(v: DynVal, pretty: bool) -> str {
+    let out = std.bytes.Bytes.new()
+    write_json_val(v, pretty, 0u64, mut out)
+    try { out.to_str()? } catch { _ => "{}" }
+}
+
+priv fn write_json_indent(depth: u64, mut out: std.bytes.Bytes) {
+    for _ in 0..(depth * 2u64) { out.push_byte(32u8) }
+}
+
+priv fn write_json_str(s: str, mut out: std.bytes.Bytes) {
+    out.push_byte(34u8)
+    let b: [u8] = s
+    for c in b {
+        if c == 34u8 { out.push_str("\\\"") }
+        else if c == 92u8 { out.push_str("\\\\") }
+        else if c == 10u8 { out.push_str("\\n") }
+        else if c == 13u8 { out.push_str("\\r") }
+        else if c == 9u8 { out.push_str("\\t") }
+        else if c < 32u8 {
+            out.push_str("\\u00")
+            push_hex_byte(mut out, c.to_u64())
+        } else {
+            out.push_byte(c)
+        }
+    }
+    out.push_byte(34u8)
+}
+
+priv fn write_json_val(v: DynVal, pretty: bool, depth: u64, mut out: std.bytes.Bytes) {
+    match v {
+        .Null => out.push_str("null")
+        .Bool(b) => out.push_str(if b { "true" } else { "false" })
+        .Int(n) => out.push_i64(n)
+        .Float(f) => {
+            if !f.is_finite() { out.push_str("null") }
+            else { out.push_str("$f") }
+        }
+        .Str(s) => write_json_str(s, mut out)
+        .Seq(xs) => {
+            if xs.is_empty() {
+                out.push_str("[]")
+                return
+            }
+            let compact = !pretty || all_scalar(xs)
+            out.push_byte(91u8)
+            for i in 0..xs.len() {
+                if i > 0u64 {
+                    out.push_byte(44u8)
+                    if compact && pretty { out.push_byte(32u8) }
+                }
+                if !compact {
+                    out.push_byte(10u8)
+                    write_json_indent(depth + 1u64, mut out)
+                }
+                write_json_val(xs[i], pretty, depth + 1u64, mut out)
+            }
+            if !compact {
+                out.push_byte(10u8)
+                write_json_indent(depth, mut out)
+            }
+            out.push_byte(93u8)
+        }
+        .Map(m) => {
+            if m.len() == 0u64 {
+                out.push_str("{}")
+                return
+            }
+            out.push_byte(123u8)
+            let first = true
+            m.for_each { k, val =>
+                if !first { out.push_byte(44u8) }
+                first = false
+                if pretty {
+                    out.push_byte(10u8)
+                    write_json_indent(depth + 1u64, mut out)
+                }
+                write_json_str(k, mut out)
+                out.push_str(if pretty { ": " } else { ":" })
+                write_json_val(val, pretty, depth + 1u64, mut out)
+            }
+            if pretty {
+                out.push_byte(10u8)
+                write_json_indent(depth, mut out)
+            }
+            out.push_byte(125u8)
+        }
+    }
+}
+
+priv fn all_scalar(xs: [DynVal]) -> bool {
+    if xs.len() > 8u64 { return false }
+    for x in xs {
+        if x is .Seq(_) | .Map(_) { return false }
+    }
+    true
+}
+
+pub fn DynVal.to_yaml(v: DynVal) -> str {
+    let out = std.bytes.Bytes.new()
+    write_yaml_val(v, 0u64, mut out)
+    out.push_byte(10u8)
+    try { out.to_str()? } catch { _ => "" }
+}
+
+priv fn write_yaml_scalar(v: DynVal, mut out: std.bytes.Bytes) {
+    match v {
+        .Null => out.push_str("null")
+        .Bool(b) => out.push_str(if b { "true" } else { "false" })
+        .Int(n) => out.push_i64(n)
+        .Float(f) => if !f.is_finite() { out.push_str("null") } else { out.push_str("$f") }
+        .Str(s) => {
+            if yaml_needs_quote(s) { write_json_str(s, mut out) } else { out.push_str(s) }
+        }
+        _ => out.push_str("null")
+    }
+}
+
+priv fn yaml_needs_quote(s: str) -> bool {
+    if s.is_empty() { return true }
+    let l = ascii_lower(s)
+    if l == "null" || l == "true" || l == "false" || l == "~" || l == "yes" || l == "no" { return true }
+    let b: [u8] = s
+    if b[0] == 32u8 || b[b.len() - 1u64] == 32u8 || b[0] == 45u8 || b[0] == 35u8 { return true }
+    for c in b {
+        if c == 58u8 || c == 10u8 || c == 13u8 || c == 34u8 || c == 39u8 || c == 123u8 || c == 125u8 || c == 91u8 || c == 93u8 || c == 44u8 || c == 35u8 {
+            return true
+        }
+    }
+    false
+}
+
+priv fn write_yaml_val(v: DynVal, indent: u64, mut out: std.bytes.Bytes) {
+    match v {
+        .Seq(xs) => {
+            if xs.is_empty() { out.push_str("[]"); return }
+            if all_scalar(xs) {
+                out.push_byte(91u8)
+                for i in 0..xs.len() {
+                    if i > 0u64 { out.push_str(", ") }
+                    write_yaml_scalar(xs[i], mut out)
+                }
+                out.push_byte(93u8)
+                return
+            }
+            for i in 0..xs.len() {
+                if i > 0u64 {
+                    out.push_byte(10u8)
+                    write_json_indent(indent, mut out)
+                }
+                out.push_str("- ")
+                match xs[i] {
+                    .Map(_) | .Seq(_) => {
+                        write_yaml_val(xs[i], indent + 1u64, mut out)
+                    }
+                    _ => write_yaml_scalar(xs[i], mut out)
+                }
+            }
+        }
+        .Map(m) => {
+            if m.len() == 0u64 { out.push_str("{}"); return }
+            let first = true
+            m.for_each { k, val =>
+                if !first {
+                    out.push_byte(10u8)
+                    write_json_indent(indent, mut out)
+                }
+                first = false
+                if yaml_needs_quote(k) { write_json_str(k, mut out) } else { out.push_str(k) }
+                match val {
+                    .Map(cm) => {
+                        if cm.len() > 0u64 {
+                            out.push_str(":\n")
+                            write_json_indent(indent + 1u64, mut out)
+                            write_yaml_val(val, indent + 1u64, mut out)
+                        } else {
+                            out.push_str(": {}")
+                        }
+                    }
+                    .Seq(cs) => {
+                        if !cs.is_empty() && !all_scalar(cs) {
+                            out.push_str(":\n")
+                            write_json_indent(indent + 1u64, mut out)
+                            write_yaml_val(val, indent + 1u64, mut out)
+                        } else {
+                            out.push_str(": ")
+                            write_yaml_val(val, indent + 1u64, mut out)
+                        }
+                    }
+                    _ => {
+                        out.push_str(": ")
+                        write_yaml_val(val, indent + 1u64, mut out)
+                    }
+                }
+            }
+        }
+        _ => write_yaml_scalar(v, mut out)
+    }
+}
+
+test "dynval yaml and json roundtrip" {
+    let y = parse_yaml_val("name: riso\ncount: 3\ncolor: [0.9, 0.2, 0.5]\n")?
+    assert y.get_str_or("name", "") == "riso"
+    assert y.get_i64_or("count", 0i64) == 3i64
+    let j = y.to_json(false)
+    let y2 = parse_json_val(j)?
+    assert y2.get_str_or("name", "") == "riso"
+    assert y2.get_i64_or("count", 0i64) == 3i64
+}

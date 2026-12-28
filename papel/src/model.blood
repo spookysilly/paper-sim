@@ -1,0 +1,1347 @@
+namespace papel
+
+// ============================================================================
+// Core Artwork & Render Output Models
+// ============================================================================
+
+pub struct PhotoItem {
+    pub image: RgbImg
+    pub box_px: [f32; 4]   // [x, y, w, h]
+    pub ink: Option<str>
+    pub alpha: Option<GrayImg>
+}
+
+pub struct PageArtwork {
+    pub size_px: (u64, u64)
+    pub dpi: f32
+    pub name: str
+    pub line: Map<str, GrayImg>
+    pub photo: Vec<PhotoItem>
+    pub spot: Map<str, GrayImg>
+    pub spot_colors: Map<str, [f32; 3]>
+    pub reverse: Option<GrayImg>
+    pub source_rgb: Option<RgbImg>
+}
+
+pub struct RenderInfo {
+    pub size_px: (u64, u64)
+    pub scale: f32
+    pub dpi: f32
+    pub timings_ms: std.OrderedMap<str, f64>
+    pub notes: Vec<str>
+}
+
+pub fn PageArtwork.empty(w: u64, h: u64, dpi: f32, move name: str) -> PageArtwork {
+    PageArtwork {
+        size_px: (w, h),
+        dpi,
+        name,
+        line: Map.new<str, GrayImg>(),
+        photo: [],
+        spot: Map.new<str, GrayImg>(),
+        spot_colors: Map.new<str, [f32; 3]>(),
+        reverse: .None,
+        source_rgb: .None,
+    }
+}
+
+/// Direct color image artwork (preserves full color in `source_rgb` and adds full-canvas `PhotoItem`).
+pub fn PageArtwork.from_color_image(rgb: RgbImg, alpha: GrayImg, dpi: f32) -> PageArtwork {
+    let w = rgb.w
+    let h = rgb.h
+    let comp = RgbImg.zeros(w, h)
+    let n = w * h
+    for i in 0..n {
+        let a = alpha.data[i]
+        let j = i * 3u64
+        comp.data[j] = rgb.data[j] * a + (1.0f32 - a)
+        comp.data[j + 1u64] = rgb.data[j + 1u64] * a + (1.0f32 - a)
+        comp.data[j + 2u64] = rgb.data[j + 2u64] * a + (1.0f32 - a)
+    }
+    let line = Map.new<str, GrayImg>()
+    line.insert("K", GrayImg.zeros(w, h))
+    let item = PhotoItem {
+        image: comp.clone(),
+        box_px: [0.0f32, 0.0f32, w.to_f32(), h.to_f32()],
+        ink: .None,
+        alpha: .None,
+    }
+    PageArtwork {
+        size_px: (w, h),
+        dpi,
+        name: "artwork",
+        line,
+        photo: [item],
+        spot: Map.new<str, GrayImg>(),
+        spot_colors: Map.new<str, [f32; 3]>(),
+        reverse: .None,
+        source_rgb: .Some(comp),
+    }
+}
+
+/// Split an RGBA image into crisp `line` coverage and continuous-tone `PhotoItem` regions.
+/// Uses our unified `img.blood` morphology and connected components.
+pub fn PageArtwork.from_rgba(rgb: RgbImg, alpha: GrayImg, dpi: f32, split: str, ink: str) -> PageArtwork {
+    let w = rgb.w
+    let h = rgb.h
+    let n = w * h
+    let comp = RgbImg.zeros(w, h)
+    let cov = GrayImg.zeros(w, h)
+    for i in 0..n {
+        let a = alpha.data[i]
+        let j = i * 3u64
+        let r = rgb.data[j] * a + (1.0f32 - a)
+        let g = rgb.data[j + 1u64] * a + (1.0f32 - a)
+        let b = rgb.data[j + 2u64] * a + (1.0f32 - a)
+        comp.data[j] = r
+        comp.data[j + 1u64] = g
+        comp.data[j + 2u64] = b
+        let lum = luminance_rgb(r, g, b)
+        cov.data[i] = clamp_f32(1.0f32 - lum, 0.0f32, 1.0f32)
+    }
+    if split == "photo" {
+        return PageArtwork.from_color_image(rgb, alpha, dpi)
+    }
+    let photos: Vec<PhotoItem> = []
+    if split == "auto" {
+        let mask = Vec.filled<u8>(n, 0u8)
+        for i in 0..n {
+            let j = i * 3u64
+            let r = comp.data[j]
+            let g = comp.data[j + 1u64]
+            let b = comp.data[j + 2u64]
+            let mx = max_f32(r, max_f32(g, b))
+            let mn = min_f32(r, min_f32(g, b))
+            let chroma = mx - mn
+            let c = cov.data[i]
+            if (c > 0.04f32 && c < 0.90f32) || chroma > 0.12f32 {
+                mask[i] = 1u8
+            }
+        }
+        let rad = max_u64((dpi / 150.0f32).round().to_u64(), 2u64)
+        // Opening then 2x closing
+        let opened = binary_dilation(binary_erosion(mask, w, h, rad), w, h, rad)
+        let closed = binary_erosion(binary_dilation(opened, w, h, rad), w, h, rad)
+        let closed2 = binary_erosion(binary_dilation(closed, w, h, rad), w, h, rad)
+        let (labels, count) = connected_components(closed2, w, h, false)
+        let bboxes = component_bboxes(labels, count, w, h)
+        let min_area = ((dpi / 8.0f32) * (dpi / 8.0f32)).to_u64()
+        let keep_mask = Vec.filled<u8>(n, 0u8)
+        for bi in 0..bboxes.len() {
+            if bboxes[bi].area >= min_area {
+                let target_l = (bi + 1u64).to_u32()
+                let bx = bboxes[bi]
+                for y in bx.y0..bx.y1 {
+                    let row = y * w
+                    for x in bx.x0..bx.x1 {
+                        if labels[row + x] == target_l {
+                            keep_mask[row + x] = 1u8
+                        }
+                    }
+                }
+            }
+        }
+        let dilated = binary_dilation(keep_mask, w, h, 1u64)
+        let (dlabels, dcount) = connected_components(dilated, w, h, false)
+        let dbboxes = component_bboxes(dlabels, dcount, w, h)
+        for bi in 0..dbboxes.len() {
+            let bx = dbboxes[bi]
+            let target_l = (bi + 1u64).to_u32()
+            let bw = bx.x1 - bx.x0
+            let bh = bx.y1 - bx.y0
+            if bw == 0u64 || bh == 0u64 { continue }
+            let sub_rgb = RgbImg.filled(bw, bh, [1.0f32, 1.0f32, 1.0f32])
+            let sub_alpha = GrayImg.zeros(bw, bh)
+            for y in 0..bh {
+                let sy = bx.y0 + y
+                for x in 0..bw {
+                    let sx = bx.x0 + x
+                    let idx = sy * w + sx
+                    if dlabels[idx] == target_l {
+                        sub_rgb.set(x, y, comp.get(sx, sy))
+                        sub_alpha.set(x, y, 1.0f32)
+                        cov.data[idx] = 0.0f32
+                    }
+                }
+            }
+            photos.push(PhotoItem {
+                image: sub_rgb,
+                box_px: [bx.x0.to_f32(), bx.y0.to_f32(), bw.to_f32(), bh.to_f32()],
+                ink: .None,
+                alpha: .Some(sub_alpha),
+            })
+        }
+    }
+    let line = Map.new<str, GrayImg>()
+    line.insert(ink.clone(), cov)
+    PageArtwork {
+        size_px: (w, h),
+        dpi,
+        name: "artwork",
+        line,
+        photo: photos,
+        spot: Map.new<str, GrayImg>(),
+        spot_colors: Map.new<str, [f32; 3]>(),
+        reverse: .None,
+        source_rgb: .Some(comp),
+    }
+}
+
+// ============================================================================
+// Parameter Models (PressParams & Sub-Configs)
+// ============================================================================
+
+@derive(Copy)
+pub struct PageParams {
+    pub width_in: f32 = 8.5f32
+    pub height_in: f32 = 11.0f32
+    pub dpi: f32 = 300.0f32
+    pub seed: i64 = 0i64
+}
+
+pub struct PaperParams {
+    pub color: [f32; 3] = [0.925f32, 0.905f32, 0.845f32]
+    pub yellowing: f32 = 0.15f32
+    pub edge_yellowing: f32 = 0.25f32
+    pub edge_yellowing_mm: f32 = 12.0f32
+    pub mottle: f32 = 0.025f32
+    pub mottle_mm: f32 = 10.0f32
+    pub grain: f32 = 0.02f32
+    pub grain_mm: f32 = 0.06f32
+    pub fibres: f32 = 0.25f32
+    pub fibre_length_mm: f32 = 1.0f32
+    pub fibre_contrast: f32 = 0.05f32
+    pub foxing: f32 = 0.0f32
+    pub foxing_mm: f32 = 1.0f32
+    pub speck_page_spread: f32 = 0.0f32
+    pub specks: f32 = 0.0f32
+    pub speck_mm: f32 = 0.12f32
+    pub speck_contrast: f32 = 0.1f32
+    pub flecks: f32 = 0.0f32
+    pub fleck_contrast: f32 = 0.05f32
+    pub shives: f32 = 0.0f32
+    pub shive_mm: f32 = 0.8f32
+    pub speck_clustering: f32 = 0.6f32
+    pub hairs: f32 = 0.0f32
+    pub setoff: f32 = 0.0f32
+    pub show_through: f32 = 0.05f32
+    pub show_through_mm: f32 = 0.25f32
+    pub edge_wear: f32 = 0.0f32
+    pub creases: u64 = 0u64
+    pub crease_strength: f32 = 0.4f32
+    pub octave_mm: [f32; 7] = [0.0425f32, 0.085f32, 0.17f32, 0.34f32, 0.68f32, 1.36f32, 2.72f32]
+    pub octave_amp: [f32; 7] = [0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32]
+    pub stock_colors: Vec<f32>
+    pub stock_spread: f32 = 0.0f32
+    pub fine_texture: f32 = 1.0f32
+    pub tint_gradient: f32 = 0.0f32
+    pub toning: f32 = 0.0f32
+    pub age_variation: f32 = 0.0f32
+    pub texture_bank: Option<str> = .None
+    pub texture_bank_mix: f32 = 1.0f32
+}
+
+pub fn PaperParams.default() -> PaperParams {
+    PaperParams { stock_colors: [] }
+}
+
+pub struct PressStageParams {
+    pub process: str
+    pub screening: str
+    pub lpi: f32
+    pub angles: Map<str, f32>
+    pub dot_shape: str
+    pub fm_dot_um: f32
+    pub dot_gain: f32
+    pub dot_roughness_um: f32
+    pub dot_blur_um: f32
+    pub min_dot: f32
+    pub shadow_plug: f32
+    pub picture_gain_variation: f32
+    pub scan_alias: f32
+    pub grid_drift: f32
+    pub dot_noise: f32
+    pub gain_compensation: f32
+    pub ink_spread_um: f32
+    pub ink_colors: Map<str, [f32; 3]>
+    pub ink_density: Map<str, f32>
+    pub density_variation: f32
+    pub ink_grain: f32
+    pub density_variation_mm: f32
+    pub starvation: f32
+    pub starvation_dir: str
+    pub misregistration_um: Map<str, [f32; 2]>
+    pub slur_um: f32
+    pub slur_angle_deg: f32
+}
+
+pub fn default_angles() -> Map<str, f32> {
+    let m = Map.new<str, f32>()
+    m.insert("K", 45.0f32)
+    m.insert("C", 15.0f32)
+    m.insert("M", 75.0f32)
+    m.insert("Y", 0.0f32)
+    m.insert("S", 15.0f32)
+    m
+}
+
+pub fn default_ink_colors() -> Map<str, [f32; 3]> {
+    let m = Map.new<str, [f32; 3]>()
+    m.insert("K", [0.10f32, 0.095f32, 0.09f32])
+    m.insert("C", [0.0f32, 0.58f32, 0.84f32])
+    m.insert("M", [0.84f32, 0.13f32, 0.45f32])
+    m.insert("Y", [0.98f32, 0.86f32, 0.10f32])
+    m.insert("S", [0.80f32, 0.18f32, 0.15f32])
+    m
+}
+
+pub fn default_ink_density() -> Map<str, f32> {
+    let m = Map.new<str, f32>()
+    m.insert("K", 1.0f32)
+    m.insert("C", 1.0f32)
+    m.insert("M", 1.0f32)
+    m.insert("Y", 1.0f32)
+    m.insert("S", 1.0f32)
+    m
+}
+
+pub fn default_misregistration() -> Map<str, [f32; 2]> {
+    let m = Map.new<str, [f32; 2]>()
+    m.insert("K", [0.0f32, 0.0f32])
+    m.insert("C", [0.0f32, 0.0f32])
+    m.insert("M", [0.0f32, 0.0f32])
+    m.insert("Y", [0.0f32, 0.0f32])
+    m.insert("S", [0.0f32, 0.0f32])
+    m
+}
+
+pub fn PressStageParams.default() -> PressStageParams {
+    PressStageParams {
+        process: "bw",
+        screening: "am",
+        lpi: 120.0f32,
+        angles: default_angles(),
+        dot_shape: "round",
+        fm_dot_um: 30.0f32,
+        dot_gain: 0.15f32,
+        dot_roughness_um: 4.0f32,
+        dot_blur_um: 0.0f32,
+        min_dot: 0.0f32,
+        shadow_plug: 0.0f32,
+        picture_gain_variation: 0.0f32,
+        scan_alias: 0.0f32,
+        grid_drift: 0.0f32,
+        dot_noise: 0.0f32,
+        gain_compensation: 0.6f32,
+        ink_spread_um: 10.0f32,
+        ink_colors: default_ink_colors(),
+        ink_density: default_ink_density(),
+        density_variation: 0.05f32,
+        ink_grain: 0.0f32,
+        density_variation_mm: 35.0f32,
+        starvation: 0.0f32,
+        starvation_dir: "y",
+        misregistration_um: default_misregistration(),
+        slur_um: 0.0f32,
+        slur_angle_deg: 90.0f32,
+    }
+}
+
+@derive(Copy)
+pub struct TypeParams {
+    pub edge_roughness_um: f32 = 6.0f32
+    pub bleed_um: f32 = 6.0f32
+    pub inking_variation: f32 = 0.06f32
+    pub squash_halo: f32 = 0.0f32
+    pub baseline_wobble_um: f32 = 0.0f32
+    pub film_density: f32 = 1.0f32
+    pub solid_density: f32 = 1.0f32
+    pub weight_um: f32 = 0.0f32
+    pub impression_um: f32 = 0.0f32
+    pub impression_ink: f32 = 0.0f32
+    pub breaks: f32 = 0.0f32
+    pub fill_in: f32 = 0.0f32
+    pub ghost: f32 = 0.0f32
+    pub ghost_mm: f32 = 0.35f32
+    pub fill_by_area: bool = false
+    pub area_ink: f32 = 0.0f32
+    pub letter_ink: f32 = 0.9f32
+    pub damage_in_ink: bool = false
+    pub bold_smooth: f32 = 0.0f32
+    pub dot_variation: f32 = 0.0f32
+    pub pinhole_clustering: f32 = 0.0f32
+    pub riding: f32 = 0.0f32
+    pub edge_variation: f32 = 0.0f32
+    pub damage: f32 = 0.0f32
+    pub wander_um: f32 = 0.0f32
+    pub solid_mottle: f32 = 0.0f32
+    pub pinholes: f32 = 0.0f32
+    pub tint_offset_um: f32 = 0.0f32
+    pub tint_unevenness: f32 = 0.0f32
+}
+
+@derive(Copy)
+pub struct PhotoParams {
+    pub grain: f32 = 0.04f32
+    pub grain_um: f32 = 25.0f32
+    pub contrast: f32 = 1.0f32
+    pub gamma: f32 = 1.0f32
+    pub highlight_rolloff: f32 = 0.2f32
+    pub black_floor: f32 = 0.06f32
+    pub softness_mm: f32 = 0.04f32
+    pub vignette: f32 = 0.08f32
+    pub sepia: f32 = 0.0f32
+    pub border_rough_um: f32 = 0.0f32
+}
+
+pub struct ScanParams {
+    pub noise: f32 = 0.008f32
+    pub noise_px: f32 = 0.7f32
+    pub chroma_noise: f32 = 0.3f32
+    pub blur_um: f32 = 35.0f32
+    pub skew_deg: f32 = 0.0f32
+    pub lighting_falloff: f32 = 0.04f32
+    pub lighting_angle_deg: f32 = 30.0f32
+    pub gutter: str
+    pub gutter_depth: f32 = 0.0f32
+    pub gutter_mm: f32 = 20.0f32
+    pub curl_mm: f32 = 0.0f32
+    pub black_level: f32 = 0.02f32
+    pub white_level: f32 = 0.985f32
+    pub light_blotch: f32 = 0.0f32
+    pub banding: f32 = 0.0f32
+    pub sharpen: f32 = 0.0f32
+    pub sharpen_um: f32 = 150.0f32
+    pub sharpen_share: f32 = 0.0f32
+    pub blur_jitter: f32 = 0.0f32
+    pub lighting_jitter: f32 = 0.0f32
+    pub focus_variation: f32 = 0.0f32
+    pub edge_shade: f32 = 0.0f32
+    pub edge_shade_mm: f32 = 8.0f32
+    pub exposure_jitter: f32 = 0.0f32
+    pub wb_warm: f32 = 0.0f32
+    pub wb_jitter: f32 = 0.0f32
+    pub jpeg_choices: Vec<f32>
+    pub white_balance: [f32; 3] = [1.0f32, 1.0f32, 1.0f32]
+    pub jpeg_quality: u8 = 0u8
+    pub grey: bool = false
+}
+
+pub fn ScanParams.default() -> ScanParams {
+    ScanParams { gutter: "none", jpeg_choices: [] }
+}
+
+@derive(Copy)
+pub struct CmykParams {
+    pub enabled: bool = false
+    pub ucr: f32 = 0.35f32
+    pub black_start: f32 = 0.25f32
+    pub trapping: f32 = 0.88f32
+    pub ben_day: bool = false
+    pub keep_black_line: bool = true
+    pub plate_jitter_um: f32 = 0.0f32
+    pub sheen: f32 = 0.0f32
+}
+
+pub struct RisoDrum {
+    pub name: str
+    pub color: [f32; 3]
+    pub angle: f32 = 15.0f32
+    pub lpi: f32 = 75.0f32
+    pub density: f32 = 1.0f32
+    pub misregistration_um: [f32; 2] = [0.0f32, 0.0f32]
+    pub grain: f32 = 0.25f32
+}
+
+pub struct RisoParams {
+    pub enabled: bool = false
+    pub drums: Vec<RisoDrum>
+    pub screening: str
+    pub overprint_multiply: f32 = 0.95f32
+    pub roller_marks: f32 = 0.25f32
+    pub smudge: f32 = 0.15f32
+    pub ink_grain: f32 = 0.22f32
+}
+
+pub fn RisoParams.default() -> RisoParams {
+    RisoParams { drums: [], screening: "grain" }
+}
+
+@derive(Copy)
+pub struct XeroxParams {
+    pub enabled: bool = false
+    pub generations: u64 = 3u64
+    pub contrast: f32 = 1.75f32
+    pub gamma: f32 = 1.05f32
+    pub threshold: f32 = 0.48f32
+    pub midtone_breakup: f32 = 0.45f32
+    pub speckle: f32 = 0.35f32
+    pub streaks: f32 = 0.30f32
+    pub border_shadow: f32 = 0.65f32
+    pub skew_per_gen_deg: f32 = 0.28f32
+    pub toner_color: [f32; 3] = [0.06f32, 0.06f32, 0.07f32]
+    pub toner_mottle: f32 = 0.22f32
+}
+
+@derive(Copy)
+pub struct LetterpressParams {
+    pub enabled: bool = false
+    pub deboss: f32 = 0.75f32
+    pub deboss_width_um: f32 = 140.0f32
+    pub light_angle_deg: f32 = 135.0f32
+    pub squash_halo: f32 = 0.55f32
+    pub woodgrain: f32 = 0.35f32
+    pub woodgrain_angle_deg: f32 = 0.0f32
+    pub plate_pressure_var: f32 = 0.18f32
+    pub ink_color: [f32; 3] = [0.08f32, 0.075f32, 0.075f32]
+    pub accent_color: Option<[f32; 3]> = .Some([0.74f32, 0.14f32, 0.10f32])
+}
+
+pub struct ThermalParams {
+    pub enabled: bool = false
+    pub dither: str
+    pub dot_px: f32 = 2.0f32
+    pub heat_banding: f32 = 0.18f32
+    pub nozzle_streaks: f32 = 0.25f32
+    pub fade: f32 = 0.12f32
+    pub ink_color: [f32; 3] = [0.13f32, 0.13f32, 0.15f32]
+    pub contrast: f32 = 1.15f32
+}
+
+pub fn ThermalParams.default() -> ThermalParams {
+    ThermalParams { dither: "atkinson" }
+}
+
+pub struct PressParams {
+    pub name: str
+    pub aliases: Vec<str>
+    pub page: PageParams
+    pub paper: PaperParams
+    pub press: PressStageParams
+    pub typ: TypeParams
+    pub photo: PhotoParams
+    pub scan: ScanParams
+    pub cmyk: CmykParams
+    pub riso: RisoParams
+    pub xerox: XeroxParams
+    pub letterpress: LetterpressParams
+    pub thermal: ThermalParams
+    pub meta: DynVal
+}
+
+pub fn PressParams.default() -> PressParams {
+    PressParams {
+        name: "default",
+        aliases: [],
+        page: PageParams {},
+        paper: PaperParams.default(),
+        press: PressStageParams.default(),
+        typ: TypeParams {},
+        photo: PhotoParams {},
+        scan: ScanParams.default(),
+        cmyk: CmykParams {},
+        riso: RisoParams.default(),
+        xerox: XeroxParams {},
+        letterpress: LetterpressParams {},
+        thermal: ThermalParams.default(),
+        meta: DynVal.empty_map(),
+    }
+}
+
+pub fn PressParams.has_custom_process(p: PressParams) -> bool {
+    p.riso.enabled || p.xerox.enabled || p.letterpress.enabled || p.thermal.enabled || p.cmyk.enabled
+}
+
+pub fn PressParams.active_process_name(p: PressParams) -> Option<str> {
+    if p.riso.enabled { return .Some("riso") }
+    if p.xerox.enabled { return .Some("xerox") }
+    if p.letterpress.enabled { return .Some("letterpress") }
+    if p.thermal.enabled { return .Some("thermal") }
+    if p.cmyk.enabled { return .Some("cmyk") }
+    .None
+}
+
+pub fn PressParams.disable_all_custom_processes(mut p: PressParams) {
+    p.cmyk.enabled = false
+    p.riso.enabled = false
+    p.xerox.enabled = false
+    p.letterpress.enabled = false
+    p.thermal.enabled = false
+}
+
+pub fn PressParams.refstats_paths(p: PressParams) -> Vec<str> {
+    match p.meta.get_view("refstats") {
+        .Some(v) => v.as_vec_str()
+        .None => []
+    }
+}
+
+pub fn PressParams.type_preset_name(p: PressParams) -> Option<str> {
+    match p.meta.get_view("type_preset") {
+        .Some(v) => v.as_str_owned()
+        .None => .None
+    }
+}
+
+pub struct PresetInfo {
+    pub name: str
+    pub aliases: Vec<str>
+    pub path: str
+    pub type_path: Option<str>
+    pub description: str
+    pub usable: bool
+    pub category: str
+}
+
+// ============================================================================
+// Repository Directory Resolution (presets/, data/)
+// ============================================================================
+
+pub fn find_repo_subdir(sub: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    let env_key = if sub == "presets" { "PAPEL_PRESETS_DIR" } else { "PAPEL_DATA_DIR" }
+    if std.sys.Env.var(env_key) is .Some(v) {
+        if !v.is_empty() && (try { std.sys.Fs.exists(v)? } catch { _ => false }) {
+            return v
+        }
+    }
+    if try { std.sys.Fs.exists(sub)? } catch { _ => false } {
+        return sub.clone()
+    }
+    let up1 = std.path.join("..", sub)
+    if try { std.sys.Fs.exists(up1)? } catch { _ => false } {
+        return up1
+    }
+    let up2 = std.path.join("../..", sub)
+    if try { std.sys.Fs.exists(up2)? } catch { _ => false } {
+        return up2
+    }
+    sub.clone()
+}
+
+pub fn presets_dir() -> str needs { std.sys.Env, std.sys.Fs } {
+    find_repo_subdir("presets")
+}
+
+pub fn data_dir() -> str needs { std.sys.Env, std.sys.Fs } {
+    find_repo_subdir("data")
+}
+
+// ============================================================================
+// PressParams <-> DynVal Parsing & Preset Discovery
+// ============================================================================
+
+pub fn press_params_from_dyn(root: DynVal) -> PressParams {
+    let p = PressParams.default()
+    p.name = root.get_str_or("name", "default")
+    if root.get_view("aliases") is .Some(av) {
+        p.aliases = av.as_vec_str()
+    }
+    if root.get_cloned("meta") is .Some(mv) {
+        p.meta = mv
+    }
+    if root.get_view("page") is .Some(pg) {
+        p.page.width_in = pg.get_f32_or("width_in", p.page.width_in)
+        p.page.height_in = pg.get_f32_or("height_in", p.page.height_in)
+        p.page.dpi = pg.get_f32_or("dpi", p.page.dpi)
+        p.page.seed = pg.get_i64_or("seed", p.page.seed)
+    }
+    if root.get_view("paper") is .Some(pp) {
+        p.paper.color = pp.get_rgb_or("color", p.paper.color)
+        p.paper.yellowing = pp.get_f32_or("yellowing", p.paper.yellowing)
+        p.paper.edge_yellowing = pp.get_f32_or("edge_yellowing", p.paper.edge_yellowing)
+        p.paper.edge_yellowing_mm = pp.get_f32_or("edge_yellowing_mm", p.paper.edge_yellowing_mm)
+        p.paper.mottle = pp.get_f32_or("mottle", p.paper.mottle)
+        p.paper.mottle_mm = pp.get_f32_or("mottle_mm", p.paper.mottle_mm)
+        p.paper.grain = pp.get_f32_or("grain", p.paper.grain)
+        p.paper.grain_mm = pp.get_f32_or("grain_mm", p.paper.grain_mm)
+        p.paper.fibres = pp.get_f32_or("fibres", p.paper.fibres)
+        p.paper.fibre_length_mm = pp.get_f32_or("fibre_length_mm", p.paper.fibre_length_mm)
+        p.paper.fibre_contrast = pp.get_f32_or("fibre_contrast", p.paper.fibre_contrast)
+        p.paper.foxing = pp.get_f32_or("foxing", p.paper.foxing)
+        p.paper.foxing_mm = pp.get_f32_or("foxing_mm", p.paper.foxing_mm)
+        p.paper.speck_page_spread = pp.get_f32_or("speck_page_spread", p.paper.speck_page_spread)
+        p.paper.specks = pp.get_f32_or("specks", p.paper.specks)
+        p.paper.speck_mm = pp.get_f32_or("speck_mm", p.paper.speck_mm)
+        p.paper.speck_contrast = pp.get_f32_or("speck_contrast", p.paper.speck_contrast)
+        p.paper.flecks = pp.get_f32_or("flecks", p.paper.flecks)
+        p.paper.fleck_contrast = pp.get_f32_or("fleck_contrast", p.paper.fleck_contrast)
+        p.paper.shives = pp.get_f32_or("shives", p.paper.shives)
+        p.paper.shive_mm = pp.get_f32_or("shive_mm", p.paper.shive_mm)
+        p.paper.speck_clustering = pp.get_f32_or("speck_clustering", p.paper.speck_clustering)
+        p.paper.hairs = pp.get_f32_or("hairs", p.paper.hairs)
+        p.paper.setoff = pp.get_f32_or("setoff", p.paper.setoff)
+        p.paper.show_through = pp.get_f32_or("show_through", p.paper.show_through)
+        p.paper.show_through_mm = pp.get_f32_or("show_through_mm", p.paper.show_through_mm)
+        p.paper.edge_wear = pp.get_f32_or("edge_wear", p.paper.edge_wear)
+        p.paper.creases = pp.get_u64_or("creases", p.paper.creases)
+        p.paper.crease_strength = pp.get_f32_or("crease_strength", p.paper.crease_strength)
+        if pp.get_view("octave_mm") is .Some(om) {
+            let v = om.as_vec_f32()
+            for i in 0..min_u64(v.len(), 7u64) { p.paper.octave_mm[i] = v[i] }
+        }
+        if pp.get_view("octave_amp") is .Some(oa) {
+            let v = oa.as_vec_f32()
+            for i in 0..min_u64(v.len(), 7u64) { p.paper.octave_amp[i] = v[i] }
+        }
+        if pp.get_view("stock_colors") is .Some(sc) {
+            p.paper.stock_colors = sc.as_vec_f32()
+        }
+        p.paper.stock_spread = pp.get_f32_or("stock_spread", p.paper.stock_spread)
+        p.paper.fine_texture = pp.get_f32_or("fine_texture", p.paper.fine_texture)
+        p.paper.tint_gradient = pp.get_f32_or("tint_gradient", p.paper.tint_gradient)
+        p.paper.toning = pp.get_f32_or("toning", p.paper.toning)
+        p.paper.age_variation = pp.get_f32_or("age_variation", p.paper.age_variation)
+        if pp.get_view("texture_bank") is .Some(tb) {
+            if !tb.is_null() {
+                p.paper.texture_bank = tb.as_str_owned()
+            }
+        }
+        p.paper.texture_bank_mix = pp.get_f32_or("texture_bank_mix", p.paper.texture_bank_mix)
+    }
+    if root.get_view("press") is .Some(pr) {
+        p.press.process = pr.get_str_or("process", p.press.process)
+        p.press.screening = pr.get_str_or("screening", p.press.screening)
+        p.press.lpi = pr.get_f32_or("lpi", p.press.lpi)
+        if pr.get_view("angles") is .Some(.Map(am)) {
+            am.for_each { k, v =>
+                if v.as_f32() is .Some(f) { p.press.angles.insert(k.clone(), f) }
+            }
+        }
+        p.press.dot_shape = pr.get_str_or("dot_shape", p.press.dot_shape)
+        p.press.fm_dot_um = pr.get_f32_or("fm_dot_um", p.press.fm_dot_um)
+        p.press.dot_gain = pr.get_f32_or("dot_gain", p.press.dot_gain)
+        p.press.dot_roughness_um = pr.get_f32_or("dot_roughness_um", p.press.dot_roughness_um)
+        p.press.dot_blur_um = pr.get_f32_or("dot_blur_um", p.press.dot_blur_um)
+        p.press.min_dot = pr.get_f32_or("min_dot", p.press.min_dot)
+        p.press.shadow_plug = pr.get_f32_or("shadow_plug", p.press.shadow_plug)
+        p.press.picture_gain_variation = pr.get_f32_or("picture_gain_variation", p.press.picture_gain_variation)
+        p.press.scan_alias = pr.get_f32_or("scan_alias", p.press.scan_alias)
+        p.press.grid_drift = pr.get_f32_or("grid_drift", p.press.grid_drift)
+        p.press.dot_noise = pr.get_f32_or("dot_noise", p.press.dot_noise)
+        p.press.gain_compensation = pr.get_f32_or("gain_compensation", p.press.gain_compensation)
+        p.press.ink_spread_um = pr.get_f32_or("ink_spread_um", p.press.ink_spread_um)
+        if pr.get_view("ink_colors") is .Some(.Map(cm)) {
+            cm.for_each { k, v =>
+                if v.as_rgb() is .Some(rgb) { p.press.ink_colors.insert(k.clone(), rgb) }
+            }
+        }
+        if pr.get_view("ink_density") is .Some(.Map(dm)) {
+            dm.for_each { k, v =>
+                if v.as_f32() is .Some(f) { p.press.ink_density.insert(k.clone(), f) }
+            }
+        }
+        p.press.density_variation = pr.get_f32_or("density_variation", p.press.density_variation)
+        p.press.ink_grain = pr.get_f32_or("ink_grain", p.press.ink_grain)
+        p.press.density_variation_mm = pr.get_f32_or("density_variation_mm", p.press.density_variation_mm)
+        p.press.starvation = pr.get_f32_or("starvation", p.press.starvation)
+        p.press.starvation_dir = pr.get_str_or("starvation_dir", p.press.starvation_dir)
+        if pr.get_view("misregistration_um") is .Some(.Map(mm)) {
+            mm.for_each { k, v =>
+                if v.as_vec2_f32() is .Some(xy) { p.press.misregistration_um.insert(k.clone(), xy) }
+            }
+        }
+        p.press.slur_um = pr.get_f32_or("slur_um", p.press.slur_um)
+        p.press.slur_angle_deg = pr.get_f32_or("slur_angle_deg", p.press.slur_angle_deg)
+    }
+    if root.get_view("type") is .Some(tp) {
+        p.typ.edge_roughness_um = tp.get_f32_or("edge_roughness_um", p.typ.edge_roughness_um)
+        p.typ.bleed_um = tp.get_f32_or("bleed_um", p.typ.bleed_um)
+        p.typ.inking_variation = tp.get_f32_or("inking_variation", p.typ.inking_variation)
+        p.typ.squash_halo = tp.get_f32_or("squash_halo", p.typ.squash_halo)
+        p.typ.baseline_wobble_um = tp.get_f32_or("baseline_wobble_um", p.typ.baseline_wobble_um)
+        p.typ.film_density = tp.get_f32_or("film_density", p.typ.film_density)
+        p.typ.solid_density = tp.get_f32_or("solid_density", p.typ.solid_density)
+        p.typ.weight_um = tp.get_f32_or("weight_um", p.typ.weight_um)
+        p.typ.impression_um = tp.get_f32_or("impression_um", p.typ.impression_um)
+        p.typ.impression_ink = tp.get_f32_or("impression_ink", p.typ.impression_ink)
+        p.typ.breaks = tp.get_f32_or("breaks", p.typ.breaks)
+        p.typ.fill_in = tp.get_f32_or("fill_in", p.typ.fill_in)
+        p.typ.ghost = tp.get_f32_or("ghost", p.typ.ghost)
+        p.typ.ghost_mm = tp.get_f32_or("ghost_mm", p.typ.ghost_mm)
+        p.typ.fill_by_area = tp.get_bool_or("fill_by_area", p.typ.fill_by_area)
+        p.typ.area_ink = tp.get_f32_or("area_ink", p.typ.area_ink)
+        p.typ.letter_ink = tp.get_f32_or("letter_ink", p.typ.letter_ink)
+        p.typ.damage_in_ink = tp.get_bool_or("damage_in_ink", p.typ.damage_in_ink)
+        p.typ.bold_smooth = tp.get_f32_or("bold_smooth", p.typ.bold_smooth)
+        p.typ.dot_variation = tp.get_f32_or("dot_variation", p.typ.dot_variation)
+        p.typ.pinhole_clustering = tp.get_f32_or("pinhole_clustering", p.typ.pinhole_clustering)
+        p.typ.riding = tp.get_f32_or("riding", p.typ.riding)
+        p.typ.edge_variation = tp.get_f32_or("edge_variation", p.typ.edge_variation)
+        p.typ.damage = tp.get_f32_or("damage", p.typ.damage)
+        p.typ.wander_um = tp.get_f32_or("wander_um", p.typ.wander_um)
+        p.typ.solid_mottle = tp.get_f32_or("solid_mottle", p.typ.solid_mottle)
+        p.typ.pinholes = tp.get_f32_or("pinholes", p.typ.pinholes)
+        p.typ.tint_offset_um = tp.get_f32_or("tint_offset_um", p.typ.tint_offset_um)
+        p.typ.tint_unevenness = tp.get_f32_or("tint_unevenness", p.typ.tint_unevenness)
+    }
+    if root.get_view("photo") is .Some(ph) {
+        p.photo.grain = ph.get_f32_or("grain", p.photo.grain)
+        p.photo.grain_um = ph.get_f32_or("grain_um", p.photo.grain_um)
+        p.photo.contrast = ph.get_f32_or("contrast", p.photo.contrast)
+        p.photo.gamma = ph.get_f32_or("gamma", p.photo.gamma)
+        p.photo.highlight_rolloff = ph.get_f32_or("highlight_rolloff", p.photo.highlight_rolloff)
+        p.photo.black_floor = ph.get_f32_or("black_floor", p.photo.black_floor)
+        p.photo.softness_mm = ph.get_f32_or("softness_mm", p.photo.softness_mm)
+        p.photo.vignette = ph.get_f32_or("vignette", p.photo.vignette)
+        p.photo.sepia = ph.get_f32_or("sepia", p.photo.sepia)
+        p.photo.border_rough_um = ph.get_f32_or("border_rough_um", p.photo.border_rough_um)
+    }
+    if root.get_view("scan") is .Some(sc) {
+        p.scan.noise = sc.get_f32_or("noise", p.scan.noise)
+        p.scan.noise_px = sc.get_f32_or("noise_px", p.scan.noise_px)
+        p.scan.chroma_noise = sc.get_f32_or("chroma_noise", p.scan.chroma_noise)
+        p.scan.blur_um = sc.get_f32_or("blur_um", p.scan.blur_um)
+        p.scan.skew_deg = sc.get_f32_or("skew_deg", p.scan.skew_deg)
+        p.scan.lighting_falloff = sc.get_f32_or("lighting_falloff", p.scan.lighting_falloff)
+        p.scan.lighting_angle_deg = sc.get_f32_or("lighting_angle_deg", p.scan.lighting_angle_deg)
+        p.scan.gutter = sc.get_str_or("gutter", p.scan.gutter)
+        p.scan.gutter_depth = sc.get_f32_or("gutter_depth", p.scan.gutter_depth)
+        p.scan.gutter_mm = sc.get_f32_or("gutter_mm", p.scan.gutter_mm)
+        p.scan.curl_mm = sc.get_f32_or("curl_mm", p.scan.curl_mm)
+        p.scan.black_level = sc.get_f32_or("black_level", p.scan.black_level)
+        p.scan.white_level = sc.get_f32_or("white_level", p.scan.white_level)
+        p.scan.light_blotch = sc.get_f32_or("light_blotch", p.scan.light_blotch)
+        p.scan.banding = sc.get_f32_or("banding", p.scan.banding)
+        p.scan.sharpen = sc.get_f32_or("sharpen", p.scan.sharpen)
+        p.scan.sharpen_um = sc.get_f32_or("sharpen_um", p.scan.sharpen_um)
+        p.scan.sharpen_share = sc.get_f32_or("sharpen_share", p.scan.sharpen_share)
+        p.scan.blur_jitter = sc.get_f32_or("blur_jitter", p.scan.blur_jitter)
+        p.scan.lighting_jitter = sc.get_f32_or("lighting_jitter", p.scan.lighting_jitter)
+        p.scan.focus_variation = sc.get_f32_or("focus_variation", p.scan.focus_variation)
+        p.scan.edge_shade = sc.get_f32_or("edge_shade", p.scan.edge_shade)
+        p.scan.edge_shade_mm = sc.get_f32_or("edge_shade_mm", p.scan.edge_shade_mm)
+        p.scan.exposure_jitter = sc.get_f32_or("exposure_jitter", p.scan.exposure_jitter)
+        p.scan.wb_warm = sc.get_f32_or("wb_warm", p.scan.wb_warm)
+        p.scan.wb_jitter = sc.get_f32_or("wb_jitter", p.scan.wb_jitter)
+        if sc.get_view("jpeg_choices") is .Some(jc) {
+            p.scan.jpeg_choices = jc.as_vec_f32()
+        }
+        p.scan.white_balance = sc.get_rgb_or("white_balance", p.scan.white_balance)
+        p.scan.jpeg_quality = clamp_u64(sc.get_u64_or("jpeg_quality", p.scan.jpeg_quality.to_u64()), 0u64, 100u64).to_u8()
+        p.scan.grey = sc.get_bool_or("grey", p.scan.grey)
+    }
+    if root.get_view("cmyk") is .Some(cm) {
+        p.cmyk.enabled = cm.get_bool_or("enabled", p.cmyk.enabled)
+        p.cmyk.ucr = cm.get_f32_or("ucr", p.cmyk.ucr)
+        p.cmyk.black_start = cm.get_f32_or("black_start", p.cmyk.black_start)
+        p.cmyk.trapping = cm.get_f32_or("trapping", p.cmyk.trapping)
+        p.cmyk.ben_day = cm.get_bool_or("ben_day", p.cmyk.ben_day)
+        p.cmyk.keep_black_line = cm.get_bool_or("keep_black_line", p.cmyk.keep_black_line)
+        p.cmyk.plate_jitter_um = cm.get_f32_or("plate_jitter_um", p.cmyk.plate_jitter_um)
+        p.cmyk.sheen = cm.get_f32_or("sheen", p.cmyk.sheen)
+    }
+    if root.get_view("riso") is .Some(rs) {
+        p.riso.enabled = rs.get_bool_or("enabled", p.riso.enabled)
+        p.riso.screening = rs.get_str_or("screening", p.riso.screening)
+        p.riso.overprint_multiply = rs.get_f32_or("overprint_multiply", p.riso.overprint_multiply)
+        p.riso.roller_marks = rs.get_f32_or("roller_marks", p.riso.roller_marks)
+        p.riso.smudge = rs.get_f32_or("smudge", p.riso.smudge)
+        p.riso.ink_grain = rs.get_f32_or("ink_grain", p.riso.ink_grain)
+        if rs.get_view("drums") is .Some(.Seq(ds)) {
+            let drums: Vec<RisoDrum> = []
+            for dv in ds {
+                let mis = match dv.get_view("misregistration_um") {
+                    .Some(mv) => mv.as_vec2_f32() ?? [0.0f32, 0.0f32]
+                    .None => [0.0f32, 0.0f32]
+                }
+                drums.push(RisoDrum {
+                    name: dv.get_str_or("name", "drum"),
+                    color: dv.get_rgb_or("color", [0.1f32, 0.1f32, 0.1f32]),
+                    angle: dv.get_f32_or("angle", 15.0f32),
+                    lpi: dv.get_f32_or("lpi", 75.0f32),
+                    density: dv.get_f32_or("density", 1.0f32),
+                    misregistration_um: mis,
+                    grain: dv.get_f32_or("grain", 0.25f32),
+                })
+            }
+            p.riso.drums = drums
+        }
+    }
+    if root.get_view("xerox") is .Some(xr) {
+        p.xerox.enabled = xr.get_bool_or("enabled", p.xerox.enabled)
+        p.xerox.generations = clamp_u64(xr.get_u64_or("generations", p.xerox.generations), 1u64, 6u64)
+        p.xerox.contrast = xr.get_f32_or("contrast", p.xerox.contrast)
+        p.xerox.gamma = xr.get_f32_or("gamma", p.xerox.gamma)
+        p.xerox.threshold = xr.get_f32_or("threshold", p.xerox.threshold)
+        p.xerox.midtone_breakup = xr.get_f32_or("midtone_breakup", p.xerox.midtone_breakup)
+        p.xerox.speckle = xr.get_f32_or("speckle", p.xerox.speckle)
+        p.xerox.streaks = xr.get_f32_or("streaks", p.xerox.streaks)
+        p.xerox.border_shadow = xr.get_f32_or("border_shadow", p.xerox.border_shadow)
+        p.xerox.skew_per_gen_deg = xr.get_f32_or("skew_per_gen_deg", p.xerox.skew_per_gen_deg)
+        p.xerox.toner_color = xr.get_rgb_or("toner_color", p.xerox.toner_color)
+        p.xerox.toner_mottle = xr.get_f32_or("toner_mottle", p.xerox.toner_mottle)
+    }
+    if root.get_view("letterpress") is .Some(lp) {
+        p.letterpress.enabled = lp.get_bool_or("enabled", p.letterpress.enabled)
+        p.letterpress.deboss = lp.get_f32_or("deboss", p.letterpress.deboss)
+        p.letterpress.deboss_width_um = lp.get_f32_or("deboss_width_um", p.letterpress.deboss_width_um)
+        p.letterpress.light_angle_deg = lp.get_f32_or("light_angle_deg", p.letterpress.light_angle_deg)
+        p.letterpress.squash_halo = lp.get_f32_or("squash_halo", p.letterpress.squash_halo)
+        p.letterpress.woodgrain = lp.get_f32_or("woodgrain", p.letterpress.woodgrain)
+        p.letterpress.woodgrain_angle_deg = lp.get_f32_or("woodgrain_angle_deg", p.letterpress.woodgrain_angle_deg)
+        p.letterpress.plate_pressure_var = lp.get_f32_or("plate_pressure_var", p.letterpress.plate_pressure_var)
+        p.letterpress.ink_color = lp.get_rgb_or("ink_color", p.letterpress.ink_color)
+        if lp.get_view("accent_color") is .Some(ac) {
+            if ac.is_null() { p.letterpress.accent_color = .None }
+            else { p.letterpress.accent_color = ac.as_rgb() }
+        }
+    }
+    if root.get_view("thermal") is .Some(th) {
+        p.thermal.enabled = th.get_bool_or("enabled", p.thermal.enabled)
+        p.thermal.dither = th.get_str_or("dither", p.thermal.dither)
+        p.thermal.dot_px = th.get_f32_or("dot_px", p.thermal.dot_px)
+        p.thermal.heat_banding = th.get_f32_or("heat_banding", p.thermal.heat_banding)
+        p.thermal.nozzle_streaks = th.get_f32_or("nozzle_streaks", p.thermal.nozzle_streaks)
+        p.thermal.fade = th.get_f32_or("fade", p.thermal.fade)
+        p.thermal.ink_color = th.get_rgb_or("ink_color", p.thermal.ink_color)
+        p.thermal.contrast = th.get_f32_or("contrast", p.thermal.contrast)
+    }
+    p
+}
+
+pub fn list_presets() -> Vec<PresetInfo> needs { std.sys.Env, std.sys.Fs } fails { PapelError } {
+    let dir = presets_dir()
+    let out: Vec<PresetInfo> = []
+    scan_preset_dir(dir, "publication", mut out)?
+    let proc_dir = std.path.join(dir, "processes")
+    if try { std.sys.Fs.exists(proc_dir)? } catch { _ => false } {
+        scan_preset_dir(proc_dir, "process", mut out)?
+    }
+    out.sort_by { (a: PresetInfo, b: PresetInfo) -> std.Ordering =>
+        a.name.cmp(b.name)
+    }
+    out
+}
+
+priv fn scan_preset_dir(dir: str, default_cat: str, mut out: Vec<PresetInfo>) needs { std.sys.Fs } fails { PapelError } {
+    let entries = try { std.sys.Fs.list(dir)? } catch { e => fail err("failed to list presets dir '$dir': $e") }
+    for entry in entries {
+        let name = entry.name
+        if !name.ends_with(".yaml") || name.ends_with(".type.yaml") { continue }
+        let full = std.path.join(dir, name)
+        let text = try { std.sys.Fs.read_text(full)? } catch { _ => continue }
+        let doc = try { parse_yaml_val(text)? } catch { _ => continue }
+        let stem = name[0..name.len() - 5u64].clone()
+        let pname = doc.get_str_or("name", stem.clone())
+        let aliases = match doc.get_view("aliases") {
+            .Some(v) => v.as_vec_str()
+            .None => []
+        }
+        let desc = match doc.get_view("meta") {
+            .Some(m) => m.get_str_or("description", "")
+            .None => ""
+        }
+        let usable = match doc.get_view("meta") {
+            .Some(m) => m.get_bool_or("usable", true)
+            .None => true
+        }
+        let cat = match doc.get_view("meta") {
+            .Some(m) => m.get_str_or("category", default_cat)
+            .None => default_cat
+        }
+        let type_candidate = std.path.join(dir, "$stem.type.yaml")
+        let type_path: Option<str> = if try { std.sys.Fs.exists(type_candidate)? } catch { _ => false } {
+            .Some(type_candidate)
+        } else {
+            .None
+        }
+        out.push(PresetInfo {
+            name: pname,
+            aliases,
+            path: full,
+            type_path,
+            description: desc,
+            usable,
+            category: cat,
+        })
+    }
+}
+
+pub fn load_preset(name_or_path: str) -> PressParams needs { std.sys.Env, std.sys.Fs } fails { PapelError } {
+    if try { std.sys.Fs.exists(name_or_path)? } catch { _ => false } {
+        let text = read_text_file(name_or_path)?
+        let dyn = parse_yaml_val(text)?
+        return press_params_from_dyn(dyn)
+    }
+    let key = ascii_lower(name_or_path.trim())
+    let all = list_presets()?
+    for info in all {
+        if ascii_lower(info.name) == key {
+            let text = read_text_file(info.path)?
+            return press_params_from_dyn(parse_yaml_val(text)?)
+        }
+        for al in info.aliases {
+            if ascii_lower(al) == key {
+                let text = read_text_file(info.path)?
+                return press_params_from_dyn(parse_yaml_val(text)?)
+            }
+        }
+    }
+    fail err("unknown preset '$name_or_path'")
+}
+
+/// Apply a single `--set key=value` override onto `PressParams`.
+pub fn apply_set(mut p: PressParams, kv: str) fails { PapelError } {
+    let eq = try { kv.find("=")? } catch { _ => fail err("invalid --set '$kv' (expected key=value)") }
+    let raw_key = kv[0..eq].trim()
+    let raw_val = kv[eq + 1u64..kv.len()].trim()
+    let key = normalize_set_key(raw_key)
+    apply_set_kv(mut p, key, raw_val)?
+}
+
+pub fn normalize_set_key(raw: str) -> str {
+    let k = raw.trim()
+    if !k.contains(".") {
+        // Common shorthand aliases
+        if k == "dpi" || k == "seed" || k == "width_in" || k == "height_in" { return "page.$k" }
+        if k == "lpi" || k == "dot_gain" || k == "dot_shape" || k == "screening" || k == "process" || k == "ink_spread_um" || k == "ink_grain" || k == "density_variation" { return "press.$k" }
+        if k == "yellowing" || k == "grain" || k == "fibres" || k == "mottle" || k == "creases" || k == "show_through" { return "paper.$k" }
+        if k == "blur_um" || k == "noise" || k == "jpeg_quality" || k == "grey" || k == "skew_deg" { return "scan.$k" }
+    }
+    k.clone()
+}
+
+pub fn apply_set_kv(mut p: PressParams, key: str, val: str) fails { PapelError } {
+    let f: Option<f64> = try { Option.Some(parse_f64_str(val)?) } catch { _ => Option.None }
+    let b_opt = parse_bool_opt(val)
+    // page.*
+    if key == "page.dpi" { p.page.dpi = req_f32(f, key, val)?; return }
+    if key == "page.seed" { p.page.seed = parse_i64_str(val)?; return }
+    if key == "page.width_in" { p.page.width_in = req_f32(f, key, val)?; return }
+    if key == "page.height_in" { p.page.height_in = req_f32(f, key, val)?; return }
+    // paper.*
+    if key == "paper.color" { p.paper.color = parse_color_spec(val)?; return }
+    if key == "paper.yellowing" { p.paper.yellowing = req_f32(f, key, val)?; return }
+    if key == "paper.edge_yellowing" { p.paper.edge_yellowing = req_f32(f, key, val)?; return }
+    if key == "paper.edge_yellowing_mm" { p.paper.edge_yellowing_mm = req_f32(f, key, val)?; return }
+    if key == "paper.mottle" { p.paper.mottle = req_f32(f, key, val)?; return }
+    if key == "paper.mottle_mm" { p.paper.mottle_mm = req_f32(f, key, val)?; return }
+    if key == "paper.grain" { p.paper.grain = req_f32(f, key, val)?; return }
+    if key == "paper.grain_mm" { p.paper.grain_mm = req_f32(f, key, val)?; return }
+    if key == "paper.fibres" { p.paper.fibres = req_f32(f, key, val)?; return }
+    if key == "paper.fibre_length_mm" { p.paper.fibre_length_mm = req_f32(f, key, val)?; return }
+    if key == "paper.fibre_contrast" { p.paper.fibre_contrast = req_f32(f, key, val)?; return }
+    if key == "paper.foxing" { p.paper.foxing = req_f32(f, key, val)?; return }
+    if key == "paper.specks" { p.paper.specks = req_f32(f, key, val)?; return }
+    if key == "paper.flecks" { p.paper.flecks = req_f32(f, key, val)?; return }
+    if key == "paper.shives" { p.paper.shives = req_f32(f, key, val)?; return }
+    if key == "paper.hairs" { p.paper.hairs = req_f32(f, key, val)?; return }
+    if key == "paper.setoff" { p.paper.setoff = req_f32(f, key, val)?; return }
+    if key == "paper.show_through" { p.paper.show_through = req_f32(f, key, val)?; return }
+    if key == "paper.edge_wear" { p.paper.edge_wear = req_f32(f, key, val)?; return }
+    if key == "paper.creases" { p.paper.creases = parse_u64_str(val)?; return }
+    if key == "paper.crease_strength" { p.paper.crease_strength = req_f32(f, key, val)?; return }
+    if key == "paper.toning" { p.paper.toning = req_f32(f, key, val)?; return }
+    if key == "paper.fine_texture" { p.paper.fine_texture = req_f32(f, key, val)?; return }
+    if key == "paper.texture_bank_mix" { p.paper.texture_bank_mix = req_f32(f, key, val)?; return }
+    if key == "paper.texture_bank" {
+        p.paper.texture_bank = if val == "null" || val == "none" || val.is_empty() { .None } else { .Some(val.clone()) }
+        return
+    }
+    // press.*
+    if key == "press.process" { p.press.process = val.clone(); return }
+    if key == "press.screening" { p.press.screening = val.clone(); return }
+    if key == "press.lpi" { p.press.lpi = req_f32(f, key, val)?; return }
+    if key == "press.dot_shape" { p.press.dot_shape = val.clone(); return }
+    if key == "press.fm_dot_um" { p.press.fm_dot_um = req_f32(f, key, val)?; return }
+    if key == "press.dot_gain" { p.press.dot_gain = req_f32(f, key, val)?; return }
+    if key == "press.dot_roughness_um" { p.press.dot_roughness_um = req_f32(f, key, val)?; return }
+    if key == "press.dot_blur_um" { p.press.dot_blur_um = req_f32(f, key, val)?; return }
+    if key == "press.min_dot" { p.press.min_dot = req_f32(f, key, val)?; return }
+    if key == "press.shadow_plug" { p.press.shadow_plug = req_f32(f, key, val)?; return }
+    if key == "press.dot_noise" { p.press.dot_noise = req_f32(f, key, val)?; return }
+    if key == "press.grid_drift" { p.press.grid_drift = req_f32(f, key, val)?; return }
+    if key == "press.gain_compensation" { p.press.gain_compensation = req_f32(f, key, val)?; return }
+    if key == "press.ink_spread_um" { p.press.ink_spread_um = req_f32(f, key, val)?; return }
+    if key == "press.density_variation" { p.press.density_variation = req_f32(f, key, val)?; return }
+    if key == "press.ink_grain" { p.press.ink_grain = req_f32(f, key, val)?; return }
+    if key == "press.starvation" { p.press.starvation = req_f32(f, key, val)?; return }
+    if key == "press.starvation_dir" { p.press.starvation_dir = val.clone(); return }
+    if key == "press.slur_um" { p.press.slur_um = req_f32(f, key, val)?; return }
+    if key.starts_with("press.angles.") {
+        let ink = key[13..key.len()].clone()
+        p.press.angles.insert(ink, req_f32(f, key, val)?)
+        return
+    }
+    if key.starts_with("press.ink_density.") {
+        let ink = key[18..key.len()].clone()
+        p.press.ink_density.insert(ink, req_f32(f, key, val)?)
+        return
+    }
+    if key.starts_with("press.ink_colors.") {
+        let ink = key[17..key.len()].clone()
+        p.press.ink_colors.insert(ink, parse_color_spec(val)?)
+        return
+    }
+    if key.starts_with("press.misregistration_um.") {
+        let ink = key[25..key.len()].clone()
+        p.press.misregistration_um.insert(ink, parse_vec2_str(val)?)
+        return
+    }
+    // type.*
+    if key == "type.edge_roughness_um" { p.typ.edge_roughness_um = req_f32(f, key, val)?; return }
+    if key == "type.bleed_um" { p.typ.bleed_um = req_f32(f, key, val)?; return }
+    if key == "type.inking_variation" { p.typ.inking_variation = req_f32(f, key, val)?; return }
+    if key == "type.squash_halo" { p.typ.squash_halo = req_f32(f, key, val)?; return }
+    if key == "type.baseline_wobble_um" { p.typ.baseline_wobble_um = req_f32(f, key, val)?; return }
+    if key == "type.film_density" { p.typ.film_density = req_f32(f, key, val)?; return }
+    if key == "type.solid_density" { p.typ.solid_density = req_f32(f, key, val)?; return }
+    if key == "type.weight_um" { p.typ.weight_um = req_f32(f, key, val)?; return }
+    if key == "type.impression_um" { p.typ.impression_um = req_f32(f, key, val)?; return }
+    if key == "type.impression_ink" { p.typ.impression_ink = req_f32(f, key, val)?; return }
+    if key == "type.breaks" { p.typ.breaks = req_f32(f, key, val)?; return }
+    if key == "type.fill_in" { p.typ.fill_in = req_f32(f, key, val)?; return }
+    if key == "type.ghost" { p.typ.ghost = req_f32(f, key, val)?; return }
+    if key == "type.damage" { p.typ.damage = req_f32(f, key, val)?; return }
+    if key == "type.solid_mottle" { p.typ.solid_mottle = req_f32(f, key, val)?; return }
+    if key == "type.pinholes" { p.typ.pinholes = req_f32(f, key, val)?; return }
+    // photo.*
+    if key == "photo.grain" { p.photo.grain = req_f32(f, key, val)?; return }
+    if key == "photo.contrast" { p.photo.contrast = req_f32(f, key, val)?; return }
+    if key == "photo.gamma" { p.photo.gamma = req_f32(f, key, val)?; return }
+    if key == "photo.highlight_rolloff" { p.photo.highlight_rolloff = req_f32(f, key, val)?; return }
+    if key == "photo.black_floor" { p.photo.black_floor = req_f32(f, key, val)?; return }
+    if key == "photo.softness_mm" { p.photo.softness_mm = req_f32(f, key, val)?; return }
+    if key == "photo.vignette" { p.photo.vignette = req_f32(f, key, val)?; return }
+    if key == "photo.sepia" { p.photo.sepia = req_f32(f, key, val)?; return }
+    // scan.*
+    if key == "scan.noise" { p.scan.noise = req_f32(f, key, val)?; return }
+    if key == "scan.noise_px" { p.scan.noise_px = req_f32(f, key, val)?; return }
+    if key == "scan.chroma_noise" { p.scan.chroma_noise = req_f32(f, key, val)?; return }
+    if key == "scan.blur_um" { p.scan.blur_um = req_f32(f, key, val)?; return }
+    if key == "scan.skew_deg" { p.scan.skew_deg = req_f32(f, key, val)?; return }
+    if key == "scan.lighting_falloff" { p.scan.lighting_falloff = req_f32(f, key, val)?; return }
+    if key == "scan.lighting_angle_deg" { p.scan.lighting_angle_deg = req_f32(f, key, val)?; return }
+    if key == "scan.gutter" { p.scan.gutter = val.clone(); return }
+    if key == "scan.gutter_depth" { p.scan.gutter_depth = req_f32(f, key, val)?; return }
+    if key == "scan.edge_shade" { p.scan.edge_shade = req_f32(f, key, val)?; return }
+    if key == "scan.jpeg_quality" { p.scan.jpeg_quality = clamp_u64(parse_u64_str(val)?, 0u64, 100u64).to_u8(); return }
+    if key == "scan.grey" { p.scan.grey = req_bool(b_opt, key, val)?; return }
+    if key == "scan.sharpen" { p.scan.sharpen = req_f32(f, key, val)?; return }
+    // cmyk.*
+    if key == "cmyk.enabled" {
+        let on = req_bool(b_opt, key, val)?
+        if on { p.disable_all_custom_processes() }
+        p.cmyk.enabled = on; return
+    }
+    if key == "cmyk.ucr" { p.cmyk.ucr = req_f32(f, key, val)?; return }
+    if key == "cmyk.black_start" { p.cmyk.black_start = req_f32(f, key, val)?; return }
+    if key == "cmyk.trapping" { p.cmyk.trapping = req_f32(f, key, val)?; return }
+    if key == "cmyk.ben_day" { p.cmyk.ben_day = req_bool(b_opt, key, val)?; return }
+    if key == "cmyk.keep_black_line" { p.cmyk.keep_black_line = req_bool(b_opt, key, val)?; return }
+    if key == "cmyk.plate_jitter_um" { p.cmyk.plate_jitter_um = req_f32(f, key, val)?; return }
+    if key == "cmyk.sheen" { p.cmyk.sheen = req_f32(f, key, val)?; return }
+    // riso.*
+    if key == "riso.enabled" {
+        let on = req_bool(b_opt, key, val)?
+        if on { p.disable_all_custom_processes() }
+        p.riso.enabled = on; return
+    }
+    if key == "riso.screening" { p.riso.screening = val.clone(); return }
+    if key == "riso.overprint_multiply" { p.riso.overprint_multiply = req_f32(f, key, val)?; return }
+    if key == "riso.roller_marks" { p.riso.roller_marks = req_f32(f, key, val)?; return }
+    if key == "riso.smudge" { p.riso.smudge = req_f32(f, key, val)?; return }
+    if key == "riso.ink_grain" { p.riso.ink_grain = req_f32(f, key, val)?; return }
+    if key.starts_with("riso.drums.") {
+        let rest = key[11..key.len()].clone()
+        let parts = rest.split(".")
+        if parts.len() == 2u64 {
+            let idx = parse_u64_str(parts[0])?
+            if idx < p.riso.drums.len() {
+                let field = parts[1]
+                if field == "grain" { p.riso.drums[idx].grain = req_f32(f, key, val)?; return }
+                if field == "density" { p.riso.drums[idx].density = req_f32(f, key, val)?; return }
+                if field == "lpi" { p.riso.drums[idx].lpi = req_f32(f, key, val)?; return }
+                if field == "angle" { p.riso.drums[idx].angle = req_f32(f, key, val)?; return }
+                if field == "color" { p.riso.drums[idx].color = parse_color_spec(val)?; return }
+                if field == "misregistration_um" { p.riso.drums[idx].misregistration_um = parse_vec2_str(val)?; return }
+            }
+        }
+    }
+    // xerox.*
+    if key == "xerox.enabled" {
+        let on = req_bool(b_opt, key, val)?
+        if on { p.disable_all_custom_processes() }
+        p.xerox.enabled = on; return
+    }
+    if key == "xerox.generations" { p.xerox.generations = clamp_u64(parse_u64_str(val)?, 1u64, 6u64); return }
+    if key == "xerox.contrast" { p.xerox.contrast = req_f32(f, key, val)?; return }
+    if key == "xerox.gamma" { p.xerox.gamma = req_f32(f, key, val)?; return }
+    if key == "xerox.threshold" { p.xerox.threshold = req_f32(f, key, val)?; return }
+    if key == "xerox.midtone_breakup" { p.xerox.midtone_breakup = req_f32(f, key, val)?; return }
+    if key == "xerox.speckle" { p.xerox.speckle = req_f32(f, key, val)?; return }
+    if key == "xerox.streaks" { p.xerox.streaks = req_f32(f, key, val)?; return }
+    if key == "xerox.border_shadow" { p.xerox.border_shadow = req_f32(f, key, val)?; return }
+    if key == "xerox.skew_per_gen_deg" { p.xerox.skew_per_gen_deg = req_f32(f, key, val)?; return }
+    if key == "xerox.toner_color" { p.xerox.toner_color = parse_color_spec(val)?; return }
+    if key == "xerox.toner_mottle" { p.xerox.toner_mottle = req_f32(f, key, val)?; return }
+    // letterpress.*
+    if key == "letterpress.enabled" {
+        let on = req_bool(b_opt, key, val)?
+        if on { p.disable_all_custom_processes() }
+        p.letterpress.enabled = on; return
+    }
+    if key == "letterpress.deboss" { p.letterpress.deboss = req_f32(f, key, val)?; return }
+    if key == "letterpress.deboss_width_um" { p.letterpress.deboss_width_um = req_f32(f, key, val)?; return }
+    if key == "letterpress.light_angle_deg" { p.letterpress.light_angle_deg = req_f32(f, key, val)?; return }
+    if key == "letterpress.squash_halo" { p.letterpress.squash_halo = req_f32(f, key, val)?; return }
+    if key == "letterpress.woodgrain" { p.letterpress.woodgrain = req_f32(f, key, val)?; return }
+    if key == "letterpress.woodgrain_angle_deg" { p.letterpress.woodgrain_angle_deg = req_f32(f, key, val)?; return }
+    if key == "letterpress.plate_pressure_var" { p.letterpress.plate_pressure_var = req_f32(f, key, val)?; return }
+    if key == "letterpress.ink_color" { p.letterpress.ink_color = parse_color_spec(val)?; return }
+    if key == "letterpress.accent_color" {
+        p.letterpress.accent_color = if val == "null" || val == "none" { .None } else { .Some(parse_color_spec(val)?) }
+        return
+    }
+    // thermal.*
+    if key == "thermal.enabled" {
+        let on = req_bool(b_opt, key, val)?
+        if on { p.disable_all_custom_processes() }
+        p.thermal.enabled = on; return
+    }
+    if key == "thermal.dither" { p.thermal.dither = val.clone(); return }
+    if key == "thermal.dot_px" { p.thermal.dot_px = req_f32(f, key, val)?; return }
+    if key == "thermal.heat_banding" { p.thermal.heat_banding = req_f32(f, key, val)?; return }
+    if key == "thermal.nozzle_streaks" { p.thermal.nozzle_streaks = req_f32(f, key, val)?; return }
+    if key == "thermal.fade" { p.thermal.fade = req_f32(f, key, val)?; return }
+    if key == "thermal.ink_color" { p.thermal.ink_color = parse_color_spec(val)?; return }
+    if key == "thermal.contrast" { p.thermal.contrast = req_f32(f, key, val)?; return }
+
+    fail err("unknown --set parameter '$key'")
+}
+
+priv fn req_f32(f: Option<f64>, key: str, val: str) -> f32 fails { PapelError } {
+    match f {
+        .Some(x) => x.to_f32()
+        .None => fail err("invalid numeric value '$val' for '$key'")
+    }
+}
+
+priv fn parse_bool_opt(s: str) -> Option<bool> {
+    let l = ascii_lower(s.trim())
+    if l == "true" || l == "1" || l == "yes" { .Some(true) }
+    else if l == "false" || l == "0" || l == "no" { .Some(false) }
+    else { .None }
+}
+
+priv fn req_bool(b: Option<bool>, key: str, val: str) -> bool fails { PapelError } {
+    match b {
+        .Some(x) => x
+        .None => fail err("invalid boolean '$val' for '$key'")
+    }
+}
+
+pub fn parse_vec2_str(raw: str) -> [f32; 2] fails { PapelError } {
+    let s = raw.trim()
+    if s.starts_with("[") && s.ends_with("]") {
+        s = s[1..s.len() - 1u64].trim()
+    }
+    let parts = s.split(",")
+    if parts.len() != 2u64 { fail err("expected [x,y] pair, got '$raw'") }
+    [parse_f64_str(parts[0].trim())?.to_f32(), parse_f64_str(parts[1].trim())?.to_f32()]
+}
+
+pub fn PressParams.to_dyn(p: PressParams) -> DynVal {
+    let root = DynVal.empty_map()
+    root.map_insert("name", .Str(p.name.clone()))
+    let page = DynVal.empty_map()
+    page.map_insert("width_in", .Float(p.page.width_in.to_f64()))
+    page.map_insert("height_in", .Float(p.page.height_in.to_f64()))
+    page.map_insert("dpi", .Float(p.page.dpi.to_f64()))
+    page.map_insert("seed", .Int(p.page.seed))
+    root.map_insert("page", move page)
+
+    let paper = DynVal.empty_map()
+    paper.map_insert("color", rgb_to_dyn(p.paper.color))
+    paper.map_insert("yellowing", .Float(p.paper.yellowing.to_f64()))
+    paper.map_insert("edge_yellowing", .Float(p.paper.edge_yellowing.to_f64()))
+    paper.map_insert("mottle", .Float(p.paper.mottle.to_f64()))
+    paper.map_insert("grain", .Float(p.paper.grain.to_f64()))
+    paper.map_insert("fibres", .Float(p.paper.fibres.to_f64()))
+    paper.map_insert("specks", .Float(p.paper.specks.to_f64()))
+    paper.map_insert("flecks", .Float(p.paper.flecks.to_f64()))
+    paper.map_insert("show_through", .Float(p.paper.show_through.to_f64()))
+    paper.map_insert("creases", .Int(p.paper.creases.to_i64()))
+    if p.paper.texture_bank is .Some(tb) {
+        paper.map_insert("texture_bank", .Str(tb.clone()))
+    }
+    root.map_insert("paper", move paper)
+
+    let press = DynVal.empty_map()
+    press.map_insert("process", .Str(p.press.process.clone()))
+    press.map_insert("screening", .Str(p.press.screening.clone()))
+    press.map_insert("lpi", .Float(p.press.lpi.to_f64()))
+    press.map_insert("dot_shape", .Str(p.press.dot_shape.clone()))
+    press.map_insert("dot_gain", .Float(p.press.dot_gain.to_f64()))
+    press.map_insert("ink_spread_um", .Float(p.press.ink_spread_um.to_f64()))
+    root.map_insert("press", move press)
+
+    let scan = DynVal.empty_map()
+    scan.map_insert("blur_um", .Float(p.scan.blur_um.to_f64()))
+    scan.map_insert("noise", .Float(p.scan.noise.to_f64()))
+    scan.map_insert("lighting_falloff", .Float(p.scan.lighting_falloff.to_f64()))
+    scan.map_insert("jpeg_quality", .Int(p.scan.jpeg_quality.to_i64()))
+    scan.map_insert("grey", .Bool(p.scan.grey))
+    root.map_insert("scan", move scan)
+
+    if p.riso.enabled {
+        let r = DynVal.empty_map()
+        r.map_insert("enabled", .Bool(true))
+        r.map_insert("screening", .Str(p.riso.screening.clone()))
+        r.map_insert("overprint_multiply", .Float(p.riso.overprint_multiply.to_f64()))
+        r.map_insert("roller_marks", .Float(p.riso.roller_marks.to_f64()))
+        r.map_insert("smudge", .Float(p.riso.smudge.to_f64()))
+        r.map_insert("ink_grain", .Float(p.riso.ink_grain.to_f64()))
+        root.map_insert("riso", move r)
+    }
+    if p.cmyk.enabled {
+        let c = DynVal.empty_map()
+        c.map_insert("enabled", .Bool(true))
+        c.map_insert("ucr", .Float(p.cmyk.ucr.to_f64()))
+        c.map_insert("trapping", .Float(p.cmyk.trapping.to_f64()))
+        c.map_insert("ben_day", .Bool(p.cmyk.ben_day))
+        root.map_insert("cmyk", move c)
+    }
+    if p.xerox.enabled {
+        let x = DynVal.empty_map()
+        x.map_insert("enabled", .Bool(true))
+        x.map_insert("generations", .Int(p.xerox.generations.to_i64()))
+        x.map_insert("contrast", .Float(p.xerox.contrast.to_f64()))
+        root.map_insert("xerox", move x)
+    }
+    if p.letterpress.enabled {
+        let l = DynVal.empty_map()
+        l.map_insert("enabled", .Bool(true))
+        l.map_insert("deboss", .Float(p.letterpress.deboss.to_f64()))
+        l.map_insert("squash_halo", .Float(p.letterpress.squash_halo.to_f64()))
+        l.map_insert("woodgrain", .Float(p.letterpress.woodgrain.to_f64()))
+        root.map_insert("letterpress", move l)
+    }
+    if p.thermal.enabled {
+        let t = DynVal.empty_map()
+        t.map_insert("enabled", .Bool(true))
+        t.map_insert("dither", .Str(p.thermal.dither.clone()))
+        t.map_insert("dot_px", .Float(p.thermal.dot_px.to_f64()))
+        root.map_insert("thermal", move t)
+    }
+    root
+}
+
+pub fn rgb_to_dyn(c: [f32; 3]) -> DynVal {
+    .Seq([.Float(c[0].to_f64()), .Float(c[1].to_f64()), .Float(c[2].to_f64())])
+}
+
+test "load real presets from repository" {
+    provide { std.sys.Host } {
+        let list = list_presets()?
+        assert list.len() >= 10u64
+        let riso = load_preset("riso-pink-blue")?
+        assert riso.riso.enabled
+        assert riso.riso.drums.len() == 2u64
+        let lit = load_preset("literary-weekly-1960-bw")?
+        assert !lit.has_custom_process()
+        assert lit.refstats_paths().len() > 0u64
+        apply_set(mut lit, "press.lpi=85")?
+        assert (lit.press.lpi - 85.0f32).abs() < 1e-4f32
+    }
+}

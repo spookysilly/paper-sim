@@ -1,0 +1,78 @@
+namespace papel
+
+/// Build the structured `PrimitiveCatalog` JSON tree for `papel primitives --json`.
+pub fn primitive_catalog_dyn() -> DynVal {
+    let root = DynVal.empty_map()
+    root.map_insert("version", .Str("1.0"))
+    let groups: Vec<DynVal> = [
+        make_group("substrate", "Initialize physical paper sheet (color, grain, fibres, mottle, folds)", [
+            make_prim("substrate", "stage", "substrate", "Synthesize paper substrate", "{\"substrate\":{\"color\":[0.96,0.94,0.89],\"grain\":0.025,\"fibres\":0.3}}")
+        ]),
+        make_group("separate", "Separate artwork RGB into physical ink plates", [
+            make_prim("cmyk", "mode", "", "4-color Murray-Davies CMYK (+ optional unscreened K keyline & Ben-Day)", "{\"separate\":{\"mode\":\"cmyk\",\"ucr\":0.35,\"keyline_k\":true}}"),
+            make_prim("spot_drums", "mode", "", "N-drum Risograph / spot color separation", "{\"separate\":{\"mode\":\"spot_drums\",\"drums\":[{\"name\":\"pink\",\"color\":[0.98,0.24,0.52]}]}}"),
+            make_prim("luminance", "mode", "", "Monochrome or 2-color accent luminance separation", "{\"separate\":{\"mode\":\"luminance\",\"name\":\"K\",\"color\":[0.08,0.08,0.08]}}"),
+        ]),
+        make_group("screen", "Convert continuous ink plates into physical ink dot patterns", [
+            make_prim("am_halftone", "method", "", "Amplitude-modulated halftone dots (round, elliptical, square, line)", "{\"screen\":{\"method\":\"am_halftone\",\"lpi\":65,\"dot_shape\":\"round\"}}"),
+            make_prim("stochastic_grain", "method", "", "Organic Risograph grain-touch stencil screening", "{\"screen\":{\"method\":\"stochastic_grain\",\"grain\":0.32,\"lpi\":78}}"),
+            make_prim("dither", "method", "", "1-bit error diffusion or Bayer dither with thermal dot shaping", "{\"screen\":{\"method\":\"dither\",\"algorithm\":\"atkinson\",\"dot_px\":2.2}}"),
+            make_prim("threshold_crush", "method", "", "High-contrast xerographic S-curve midtone breakup", "{\"screen\":{\"method\":\"threshold_crush\",\"contrast\":1.75,\"threshold\":0.48}}"),
+            make_prim("flat", "method", "", "Continuous or soft-thresholded unscreened plate", "{\"screen\":{\"method\":\"flat\"}}"),
+        ]),
+        make_group("transfer", "Plate-level physical ink transfer & registration defects", [
+            make_prim("misregister", "substep", "misregister", "Shift plates in micrometers with optional random jitter", "{\"misregister\":{\"offset_um\":[140,-90]}}"),
+            make_prim("ink_bleed", "substep", "ink_bleed", "Capillary ink bleed, paper-fiber wicking, and edge roughness", "{\"ink_bleed\":{\"bleed_um\":45,\"fiber_wick\":0.35}}"),
+            make_prim("squash_halo", "substep", "squash_halo", "Letterpress ink squash rim around edges", "{\"squash_halo\":{\"strength\":0.55}}"),
+            make_prim("woodgrain", "substep", "woodgrain", "Carve woodblock grain pores from solid ink interiors", "{\"woodgrain\":{\"strength\":0.35}}"),
+            make_prim("ink_lay", "substep", "ink_lay", "Solid interior mottle, pinholes, and ink starvation streaks", "{\"ink_lay\":{\"solid_mottle\":0.12,\"pinholes\":4.0}}"),
+        ]),
+        make_group("deposit", "Press active plates onto the paper sheet", [
+            make_prim("translucent", "mode", "", "Beer-Lambert translucent overprint multiply & wet trapping", "{\"deposit\":{\"mode\":\"translucent\",\"overprint_multiply\":0.96}}"),
+            make_prim("deboss_relief", "mode", "", "Letterpress platen pressure & raking-light deboss relief", "{\"deposit\":{\"mode\":\"deboss_relief\",\"depth\":0.75,\"light_angle_deg\":135}}"),
+        ]),
+        make_group("sheet_fx", "Whole-sheet physical post-processing & scanner optics", [
+            make_prim("roller_marks", "substep", "roller_marks", "Twin Risograph feed roller tracks and soy ink smudge", "{\"roller_marks\":{\"strength\":0.35,\"smudge\":0.18}}"),
+            make_prim("thermal_head", "substep", "thermal_head", "Direct-thermal printhead heat banding, nozzle streaks, and fade", "{\"thermal_head\":{\"heat_banding\":0.55,\"nozzle_streaks\":0.4}}"),
+            make_prim("xerox_copy", "substep", "xerox_copy", "Multi-generation photocopy degradation onto fresh bond paper", "{\"xerox_copy\":{\"generations\":2}}"),
+            make_prim("deboss_sheet", "substep", "deboss_sheet", "Apply blind or inked deboss impression relief to sheet", "{\"deboss_sheet\":{\"depth\":0.85}}"),
+            make_prim("scan", "substep", "scan", "Flatbed scanner optics blur, lighting falloff, noise, and JPEG", "{\"scan\":{\"blur_um\":14,\"noise\":0.004}}"),
+        ]),
+        make_group("flatten", "Bake current physical sheet back into artwork for multi-pass workflows", [
+            make_prim("flatten", "stage", "flatten", "Flatten sheet into artwork_rgb and clear active plates", "\"flatten\""),
+        ]),
+    ]
+    root.map_insert("groups", .Seq(groups))
+    root
+}
+
+priv fn make_group(stage: str, desc: str, move prims: Vec<DynVal>) -> DynVal {
+    let g = DynVal.empty_map()
+    g.map_insert("stage", .Str(stage.clone()))
+    g.map_insert("description", .Str(desc.clone()))
+    g.map_insert("primitives", .Seq(prims))
+    g
+}
+
+priv fn make_prim(name: str, kind: str, shorthand: str, desc: str, example: str) -> DynVal {
+    let p = DynVal.empty_map()
+    p.map_insert("name", .Str(name.clone()))
+    p.map_insert("kind", .Str(kind.clone()))
+    if !shorthand.is_empty() { p.map_insert("shorthand", .Str(shorthand.clone())) }
+    p.map_insert("description", .Str(desc.clone()))
+    p.map_insert("example_json", .Str(example.clone()))
+    p
+}
+
+pub fn format_primitives_text() -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("Papel Composable Pipeline Primitives:\n\n")
+    out.push_str("  substrate   : substrate\n")
+    out.push_str("  separate    : cmyk, spot_drums, luminance\n")
+    out.push_str("  screen      : am_halftone, stochastic_grain, dither, threshold_crush, flat\n")
+    out.push_str("  transfer    : misregister, ink_bleed, squash_halo, woodgrain, ink_lay\n")
+    out.push_str("  deposit     : translucent, deboss_relief\n")
+    out.push_str("  sheet_fx    : roller_marks, thermal_head, xerox_copy, deboss_sheet, scan\n")
+    out.push_str("  flatten     : flatten\n")
+    try { out.to_str()? } catch { _ => "" }
+}

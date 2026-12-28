@@ -1,0 +1,486 @@
+namespace papel
+
+// ============================================================================
+// Ad Spec & Typography Preset Models
+// ============================================================================
+
+pub struct ImageSpec {
+    pub file: str
+    pub treatment: str       // "photo" | "line" | "cutout"
+    pub fit: str             // "contain" | "cover" | "width" | "height"
+    pub scale: f32
+    pub caption: str
+    pub matte: str
+    pub cutout: Option<bool>
+    pub shadow: bool
+    pub repeat: u64
+    pub captions: Option<Vec<str>>
+}
+
+pub struct Spec {
+    pub id: str
+    pub archetype: str
+    pub headline: str
+    pub subhead: str
+    pub paragraphs: Vec<str>
+    pub columns: Option<Vec<Vec<str>>>
+    pub points: Vec<str>
+    pub signoff: str
+    pub mark: str
+    pub kicker: str
+    pub image: Option<ImageSpec>
+    pub coupon: DynVal
+    pub catalog: DynVal
+    pub typography: DynVal
+    pub layout_notes: str
+    pub artwork: Option<str>
+    pub base_dir: str
+    pub extra: DynVal
+}
+
+@derive(Copy)
+pub struct MarginsIn {
+    pub top: f32 = 0.5f32
+    pub right: f32 = 0.5f32
+    pub bottom: f32 = 0.6f32
+    pub left: f32 = 0.5f32
+}
+
+@derive(Copy)
+pub struct TypePage {
+    pub width_in: f32 = 8.5f32
+    pub height_in: f32 = 11.0f32
+    pub dpi: f32 = 220.0f32
+    pub margins_in: MarginsIn = MarginsIn {}
+}
+
+@derive(Copy)
+pub struct TypeGrid {
+    pub columns: u64 = 3u64
+    pub gutter_pt: f32 = 12.0f32
+    pub column_rule_pt: f32 = 0.0f32
+}
+
+pub struct TypePreset {
+    pub name: str
+    pub aliases: Vec<str>
+    pub description: str
+    pub page: TypePage
+    pub grid: TypeGrid
+    pub typography: DynVal
+    pub layout: DynVal
+}
+
+pub fn Spec.resolve_path(sp: Spec, rel: str) -> str {
+    if rel.starts_with("/") || sp.base_dir.is_empty() {
+        return rel.clone()
+    }
+    std.path.join(sp.base_dir, rel)
+}
+
+pub fn normalize_archetype(raw: str) -> str {
+    let k = ascii_lower(raw.trim()).replace("_", "-")
+    if k == "think-small" || k == "thinksmall" || k == "small" || k == "bernbach" { return "think-small" }
+    if k == "long-copy" || k == "longcopy" || k == "ogilvy" { return "long-copy" }
+    if k == "small-space" || k == "classified" || k == "back-page" || k == "smallspace" || k == "mail-order" || k == "notice" { return "small-space" }
+    if k == "catalog" { return "catalog" }
+    if k == "coupon" { return "coupon" }
+    if k == "manual" || k == "steps" || k == "instructions" || k == "recipe" { return "manual" }
+    if k == "headline-only" || k == "headline" { return "headline-only" }
+    if k.is_empty() { "small-space" } else { k }
+}
+
+/// Convert straight quotes/dashes/ellipses to typographic punctuation.
+pub fn smarten(input: str) -> str {
+    let s = input.replace("...", "\u{2026}")
+    s = s.replace("---", "\u{2014}")
+    s = s.replace("--", "\u{2014}")
+    let out = std.bytes.Bytes.with_capacity(s.len() + 16u64)
+    let b: [u8] = s
+    let n = b.len()
+    for i in 0..n {
+        let c = b[i]
+        let prev: u8 = if i > 0u64 { b[i - 1u64] } else { 32u8 }
+        let next: u8 = if i + 1u64 < n { b[i + 1u64] } else { 32u8 }
+        if c == 34u8 { // '"'
+            if prev == 32u8 || prev == 10u8 || prev == 9u8 || prev == 40u8 || prev == 91u8 || prev == 45u8 {
+                push_utf8_cp(mut out, 0x201cu32)
+            } else {
+                push_utf8_cp(mut out, 0x201du32)
+            }
+        } else if c == 39u8 { // '\''
+            if prev == 32u8 || prev == 10u8 || prev == 9u8 || prev == 40u8 || prev == 91u8 {
+                push_utf8_cp(mut out, 0x2018u32)
+            } else {
+                push_utf8_cp(mut out, 0x2019u32)
+            }
+        } else if c == 45u8 && prev >= 48u8 && prev <= 57u8 && next >= 48u8 && next <= 57u8 {
+            push_utf8_cp(mut out, 0x2013u32) // en-dash between digits
+        } else {
+            out.push_byte(c)
+        }
+    }
+    try { out.to_str()? } catch { _ => s }
+}
+
+pub fn load_spec(path: str) -> Spec needs { std.sys.Fs } fails { PapelError } {
+    let text = read_text_file(path)?
+    let dyn = parse_yaml_val(text)?
+    let base_dir = try { std.path.parent(path)? } catch { _ => "." }
+    let stem = file_stem(path)
+    parse_spec_dyn(dyn, stem, base_dir)
+}
+
+pub fn file_stem(path: str) -> str {
+    let p = path
+    let slash: Option<u64> = .None
+    let b: [u8] = p
+    for i in 0..b.len() {
+        if b[i] == 47u8 || b[i] == 92u8 { slash = .Some(i) }
+    }
+    let name = match slash {
+        .Some(i) => p[i + 1u64..p.len()].clone()
+        .None => p.clone()
+    }
+    let dot: Option<u64> = .None
+    let nb: [u8] = name
+    for i in 0..nb.len() {
+        if nb[i] == 46u8 { dot = .Some(i) }
+    }
+    match dot {
+        .Some(i) if i > 0u64 => name[0..i].clone()
+        _ => name
+    }
+}
+
+pub fn parse_spec_dyn(dyn: DynVal, fallback_id: str, base_dir: str) -> Spec {
+    let id = dyn.get_str_or("id", dyn.get_str_or("slug", fallback_id))
+    let archetype = normalize_archetype(dyn.get_str_or("archetype", "small-space"))
+    let headline = dyn.get_str_or("headline", "")
+    let subhead = dyn.get_str_or("subhead", "")
+    let kicker = dyn.get_str_or("kicker", "")
+    let signoff = dyn.get_str_or("signoff", "")
+    let raw_mark = dyn.get_str_or("mark", "")
+    let mark = strip_trailing_parens(raw_mark)
+    let layout_notes = dyn.get_str_or("layout_notes", dyn.get_str_or("notes", ""))
+    let artwork: Option<str> = match dyn.get_view("artwork") {
+        .Some(v) if !v.is_null() => v.as_str_owned()
+        _ => .None
+    }
+
+    let paragraphs: Vec<str> = []
+    let columns: Option<Vec<Vec<str>>> = .None
+    let points: Vec<str> = []
+
+    // Parse body / copy / paragraphs / points
+    let body_opt: Option<view DynVal> = match dyn.get_view("body") {
+        .Some(v) => Option.Some(v)
+        .None => dyn.get_view("copy")
+    }
+    if body_opt is .Some(bv) {
+        match bv {
+            .Str(s) => {
+                for para in move split_blank_paragraphs(s) {
+                    paragraphs.push(move para)
+                }
+            }
+            .Seq(xs) => {
+                let all_seq = !xs.is_empty()
+                for x in xs {
+                    if !(x is .Seq(_)) { all_seq = false }
+                }
+                if all_seq {
+                    let cols: Vec<Vec<str>> = []
+                    for x in xs { cols.push(x.as_vec_str()) }
+                    columns = .Some(cols)
+                } else {
+                    for x in xs {
+                        if x.as_str_owned() is .Some(s) { paragraphs.push(s) }
+                    }
+                }
+            }
+            .Map(_) => {
+                if bv.get_view("paragraphs") is .Some(pv) {
+                    for s in move pv.as_vec_str() { paragraphs.push(move s) }
+                } else if bv.get_view("text") is .Some(tv) {
+                    if tv.as_str_owned() is .Some(s) {
+                        for para in move split_blank_paragraphs(s) { paragraphs.push(move para) }
+                    }
+                }
+                let pt_key = if bv.get_view("points").is_some() { "points" }
+                    else if bv.get_view("steps").is_some() { "steps" }
+                    else { "facts" }
+                if bv.get_view(pt_key) is .Some(pv) {
+                    for s in move pv.as_vec_str() { points.push(move s) }
+                }
+            }
+            _ => ()
+        }
+    }
+    if dyn.get_view("paragraphs") is .Some(pv) && paragraphs.is_empty() {
+        for s in move pv.as_vec_str() { paragraphs.push(move s) }
+    }
+    if dyn.get_view("points") is .Some(pv) && points.is_empty() {
+        for s in move pv.as_vec_str() { points.push(move s) }
+    }
+    if dyn.get_view("steps") is .Some(pv) && points.is_empty() {
+        for s in move pv.as_vec_str() { points.push(move s) }
+    }
+
+    // Split numbered paragraphs into points for manual/long-copy
+    if points.is_empty() && (archetype == "manual" || archetype == "long-copy") {
+        let num_count: u64 = 0u64
+        for p in paragraphs {
+            if starts_with_number_item(p) { num_count = num_count + 1u64 }
+        }
+        if num_count >= 2u64 {
+            let kept: Vec<str> = []
+            for p in move paragraphs {
+                if starts_with_number_item(p) { points.push(strip_number_prefix(p)) }
+                else { kept.push(p) }
+            }
+            paragraphs = kept
+        }
+    }
+
+    // ImageSpec
+    let img_node: Option<view DynVal> = match dyn.get_view("image") {
+        .Some(v) => Option.Some(v)
+        .None => match dyn.get_view("photo") {
+            .Some(v) => Option.Some(v)
+            .None => dyn.get_view("product")
+        }
+    }
+    let image: Option<ImageSpec> = match img_node {
+        .Some(iv) => parse_image_spec(iv)
+        .None => .None
+    }
+
+    let coupon = match dyn.get_cloned("coupon") {
+        .Some(cv) if !cv.is_null() => cv
+        _ => {
+            if archetype == "coupon" {
+                let c = DynVal.empty_map()
+                c.map_insert("fields", .Seq([.Str("Name"), .Str("Address"), .Str("City"), .Str("State")]))
+                c
+            } else {
+                DynVal.empty_map()
+            }
+        }
+    }
+    let catalog = dyn.get_cloned("catalog") ?? DynVal.empty_map()
+    let typography = dyn.get_cloned("typography") ?? DynVal.empty_map()
+
+    Spec {
+        id,
+        archetype,
+        headline,
+        subhead,
+        paragraphs,
+        columns,
+        points,
+        signoff,
+        mark,
+        kicker,
+        image,
+        coupon,
+        catalog,
+        typography,
+        layout_notes,
+        artwork,
+        base_dir: base_dir.clone(),
+        extra: dyn.clone(),
+    }
+}
+
+priv fn parse_image_spec(iv: DynVal) -> Option<ImageSpec> {
+    match iv {
+        .Null => .None
+        .Str(s) => {
+            let t = ascii_lower(s.trim())
+            if t.is_empty() || t.starts_with("none") { return .None }
+            .Some(ImageSpec {
+                file: s.trim(),
+                treatment: "photo",
+                fit: "contain",
+                scale: 1.0f32,
+                caption: "",
+                matte: "",
+                cutout: .None,
+                shadow: true,
+                repeat: 1u64,
+                captions: .None,
+            })
+        }
+        .Map(_) => {
+            let f = iv.get_str_or("file", iv.get_str_or("path", ""))
+            if f.is_empty() { return .None }
+            let raw_t = ascii_lower(iv.get_str_or("treatment", "photo"))
+            let treatment = if raw_t.contains("line") || raw_t.contains("pen") || raw_t.contains("ink") || raw_t.contains("cut") && !raw_t.contains("cutout") {
+                "line"
+            } else if raw_t.contains("cutout") || raw_t.contains("silhouette") {
+                "cutout"
+            } else {
+                "photo"
+            }
+            let captions: Option<Vec<str>> = match iv.get_view("captions") {
+                .Some(cv) => {
+                    let v = cv.as_vec_str()
+                    if v.is_empty() { .None } else { .Some(v) }
+                }
+                .None => .None
+            }
+            let rep_raw = iv.get_u64_or("repeat", 1u64)
+            let cap_len = match captions { .Some(cs) => cs.len(), .None => 0u64 }
+            let repeat = max_u64(max_u64(rep_raw, cap_len), 1u64)
+            let cutout: Option<bool> = match iv.get_view("cutout") {
+                .Some(cv) => cv.as_bool()
+                .None => .None
+            }
+            .Some(ImageSpec {
+                file: f,
+                treatment,
+                fit: iv.get_str_or("fit", "contain"),
+                scale: iv.get_f32_or("scale", 1.0f32),
+                caption: iv.get_str_or("caption", ""),
+                matte: iv.get_str_or("matte", ""),
+                cutout,
+                shadow: iv.get_bool_or("shadow", true),
+                repeat,
+                captions,
+            })
+        }
+        _ => .None
+    }
+}
+
+priv fn strip_trailing_parens(s: str) -> str {
+    let t = s.trim()
+    if t.ends_with(")") {
+        let lp_opt: Option<u64> = try { Option.Some(t.find("(")?) } catch { _ => Option.None }
+        if lp_opt is .Some(lp) {
+            return t[0..lp].trim()
+        }
+    }
+    t
+}
+
+priv fn split_blank_paragraphs(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let cur = std.bytes.Bytes.new()
+    for line in s.lines() {
+        let t = line.trim()
+        if t.is_empty() {
+            if !cur.is_empty() {
+                out.push(try { cur.to_str()? } catch { _ => "" })
+                cur.clear()
+            }
+        } else {
+            if !cur.is_empty() { cur.push_byte(32u8) }
+            cur.push_str(t)
+        }
+    }
+    if !cur.is_empty() {
+        out.push(try { cur.to_str()? } catch { _ => "" })
+    }
+    out
+}
+
+priv fn starts_with_number_item(s: str) -> bool {
+    let t = s.trim()
+    let b: [u8] = t
+    let i: u64 = 0u64
+    while i < b.len() && b[i] >= 48u8 && b[i] <= 57u8 { i = i + 1u64 }
+    i > 0u64 && i < b.len() && (b[i] == 46u8 || b[i] == 41u8)
+}
+
+priv fn strip_number_prefix(s: str) -> str {
+    let t = s.trim()
+    let b: [u8] = t
+    let i: u64 = 0u64
+    while i < b.len() && b[i] >= 48u8 && b[i] <= 57u8 { i = i + 1u64 }
+    if i < b.len() && (b[i] == 46u8 || b[i] == 41u8) {
+        return t[i + 1u64..t.len()].trim()
+    }
+    t
+}
+
+pub fn load_type_preset(preset_name: str) -> TypePreset needs { std.sys.Env, std.sys.Fs } fails { PapelError } {
+    let dir = presets_dir()
+    // Direct path
+    let direct = std.path.join(dir, "$preset_name.type.yaml")
+    if try { std.sys.Fs.exists(direct)? } catch { _ => false } {
+        return parse_type_preset_file(direct)?
+    }
+    // Check preset's meta.type_preset or aliases
+    let prm_opt: Option<PressParams> = try { Option.Some(load_preset(preset_name)?) } catch { _ => Option.None }
+    if prm_opt is .Some(prm) {
+        if prm.type_preset_name() is .Some(tp_name) {
+            let p2 = std.path.join(dir, "$tp_name.type.yaml")
+            if try { std.sys.Fs.exists(p2)? } catch { _ => false } {
+                return parse_type_preset_file(p2)?
+            }
+        }
+        let p3 = std.path.join(dir, "${prm.name}.type.yaml")
+        if try { std.sys.Fs.exists(p3)? } catch { _ => false } {
+            return parse_type_preset_file(p3)?
+        }
+    }
+    // Fallback to literary-weekly-1960-bw.type.yaml
+    let fb = std.path.join(dir, "literary-weekly-1960-bw.type.yaml")
+    if try { std.sys.Fs.exists(fb)? } catch { _ => false } {
+        return parse_type_preset_file(fb)?
+    }
+    fail err("no type preset found for '$preset_name'")
+}
+
+priv fn parse_type_preset_file(path: str) -> TypePreset needs { std.sys.Fs } fails { PapelError } {
+    let text = read_text_file(path)?
+    let d = parse_yaml_val(text)?
+    let page = TypePage {}
+    if d.get_view("page") is .Some(pg) {
+        page.width_in = pg.get_f32_or("width_in", page.width_in)
+        page.height_in = pg.get_f32_or("height_in", page.height_in)
+        page.dpi = pg.get_f32_or("dpi", page.dpi)
+        if pg.get_view("margins_in") is .Some(mg) {
+            page.margins_in = MarginsIn {
+                top: mg.get_f32_or("top", 0.5f32),
+                right: mg.get_f32_or("right", 0.5f32),
+                bottom: mg.get_f32_or("bottom", 0.6f32),
+                left: mg.get_f32_or("left", 0.5f32),
+            }
+        }
+    }
+    let grid = TypeGrid {}
+    if d.get_view("grid") is .Some(gr) {
+        grid.columns = max_u64(gr.get_u64_or("columns", 3u64), 1u64)
+        grid.gutter_pt = gr.get_f32_or("gutter_pt", 12.0f32)
+        grid.column_rule_pt = gr.get_f32_or("column_rule_pt", 0.0f32)
+    }
+    let aliases = match d.get_view("aliases") {
+        .Some(v) => v.as_vec_str()
+        .None => []
+    }
+    TypePreset {
+        name: d.get_str_or("name", file_stem(path)),
+        aliases,
+        description: d.get_str_or("description", ""),
+        page,
+        grid,
+        typography: d.get_cloned("typography") ?? DynVal.empty_map(),
+        layout: d.get_cloned("layout") ?? DynVal.empty_map(),
+    }
+}
+
+test "load example spec and type preset" {
+    provide { std.sys.Host } {
+        let sp = load_spec("examples/specs/one-thing.yaml")?
+        assert sp.id == "one-thing"
+        assert sp.archetype == "think-small"
+        assert sp.paragraphs.len() == 4u64
+        assert sp.image.is_some()
+        let tp = load_type_preset("literary-weekly-1960-bw")?
+        assert tp.grid.columns == 3u64
+        assert (tp.page.width_in - 8.25f32).abs() < 1e-3f32
+    }
+}

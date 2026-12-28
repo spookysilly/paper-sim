@@ -1,0 +1,195 @@
+namespace papel
+
+/// Separate RGB artwork into primary letterpress ink plate and optional accent plate.
+@overflow(wrap)
+pub fn separate_letterpress_plates(art: RgbImg, accent_color: Option<[f32; 3]>) -> (GrayImg, Option<GrayImg>) {
+    let w = art.w
+    let h = art.h
+    let n = w * h
+    let main_plate = GrayImg.zeros(w, h)
+    let has_acc = accent_color.is_some()
+    let acc_plate = if has_acc { GrayImg.zeros(w, h) } else { GrayImg.zeros(1u64, 1u64) }
+
+    let acc_vec = match accent_color {
+        .Some(ac) => [1.0f32 - ac[0], 1.0f32 - ac[1], 1.0f32 - ac[2]]
+        .None => [0.0f32, 0.0f32, 0.0f32]
+    }
+    let acc_norm = max_f32((acc_vec[0] * acc_vec[0] + acc_vec[1] * acc_vec[1] + acc_vec[2] * acc_vec[2]).sqrt(), 1e-4f32)
+
+    for i in 0..n {
+        let j = i * 3u64
+        let r = art.data[j]
+        let g = art.data[j + 1u64]
+        let b = art.data[j + 2u64]
+        let lum = luminance_rgb(r, g, b)
+        let dark = clamp_f32((1.0f32 - lum - 0.015f32) / 0.965f32, 0.0f32, 1.0f32).pow(0.88f32)
+        if !has_acc {
+            main_plate.data[i] = dark
+            continue
+        }
+        let sat = max_f32(r, max_f32(g, b)) - min_f32(r, min_f32(g, b))
+        let warm = min_f32(r - g, r - b)
+        let dr = 1.0f32 - r
+        let dg = 1.0f32 - g
+        let db = 1.0f32 - b
+        let dnorm = max_f32((dr * dr + dg * dg + db * db).sqrt(), 1e-5f32)
+        let cos_h = (dr * acc_vec[0] + dg * acc_vec[1] + db * acc_vec[2]) / (dnorm * acc_norm)
+
+        if warm > 0.12f32 || (sat > 0.22f32 && cos_h > 0.68f32) {
+            let proj = clamp_f32((dr * acc_vec[0] + dg * acc_vec[1] + db * acc_vec[2]) / (acc_norm * acc_norm), 0.0f32, 1.0f32)
+            acc_plate.data[i] = max_f32(proj, dark * 0.75f32)
+        } else {
+            main_plate.data[i] = dark
+        }
+    }
+    if has_acc { (main_plate, .Some(acc_plate)) } else { (main_plate, .None) }
+}
+
+/// Procedural woodblock fiber grain mask (elongated 18:1 fibers + warped annual rings).
+pub fn build_woodgrain_mask(h: u64, w: u64, ppmm: f32, angle_deg: f32, mut rng: Prng) -> GrayImg needs { std.tasks.Tasks } {
+    let fiber = smooth_noise(h, w, max_f32(0.55f32 * ppmm, 0.8f32), 0.30f32, 5.4f32, mut rng)
+    let warp = smooth_noise(h, w, max_f32(7.5f32 * ppmm, 3.0f32), 1.0f32, 1.0f32, mut rng)
+    let rad = angle_deg * PI_F32 / 180.0f32
+    let cs = rad.cos()
+    let sn = rad.sin()
+    let ring_k = TAU_F32 / max_f32(1.15f32 * ppmm, 2.0f32)
+    let out = GrayImg.zeros(w, h)
+    for y in 0..h {
+        let yf = y.to_f32()
+        let row = y * w
+        for x in 0..w {
+            let xf = x.to_f32()
+            let idx = row + x
+            let ry = -xf * sn + yf * cs
+            let ring = (ry * ring_k + warp.data[idx] * 2.2f32).sin()
+            let pore = clamp_f32(0.5f32 + 0.35f32 * fiber.data[idx] + 0.25f32 * ring, 0.0f32, 1.0f32)
+            out.data[idx] = smoothstep_f32(0.58f32, 0.92f32, pore)
+        }
+    }
+    out
+}
+
+/// Physical deboss relief lighting from an impression mask onto linear sheet reflectance.
+@overflow(wrap)
+pub fn apply_deboss_relief(
+    mut sheet_lin: RgbImg,
+    press_mask: GrayImg,
+    depth: f32,
+    width_um: f32,
+    light_angle_deg: f32,
+    ppmm: f32,
+) needs { std.tasks.Tasks } {
+    if depth <= 1e-4f32 || !press_mask.any_nonzero() { return }
+    let w = sheet_lin.w
+    let h = sheet_lin.h
+    let n = w * h
+    let w_px = max_f32(width_um * ppmm * 1e-3f32, 0.8f32)
+    let depressed = fast_blur_gray(press_mask, 0.55f32 * w_px, .Constant(0.0f32))
+    let wide = fast_blur_gray(press_mask, 1.8f32 * w_px, .Constant(0.0f32))
+    let height = GrayImg.zeros(w, h)
+    for i in 0..n {
+        let dep = depressed.data[i]
+        height.data[i] = -dep + 0.22f32 * max_f32(wide.data[i] - dep, 0.0f32)
+    }
+    let (gy, gx) = gradient_gray(height)
+    let rad = light_angle_deg * PI_F32 / 180.0f32
+    let lx = rad.cos()
+    let ly = -(rad.sin())
+    let scale = depth * 1.35f32 * w_px
+
+    for i in 0..n {
+        let dir_light = clamp_f32((-gx.data[i] * lx - gy.data[i] * ly) * scale, -0.36f32, 0.34f32)
+        let ao = 0.06f32 * depth * depressed.data[i]
+        let mult = clamp_f32(1.0f32 + dir_light - ao, 0.55f32, 1.38f32)
+        let j = i * 3u64
+        sheet_lin.data[j] = clamp_f32(sheet_lin.data[j] * mult, 0.0f32, 1.2f32)
+        sheet_lin.data[j + 1u64] = clamp_f32(sheet_lin.data[j + 1u64] * mult, 0.0f32, 1.2f32)
+        sheet_lin.data[j + 2u64] = clamp_f32(sheet_lin.data[j + 2u64] * mult, 0.0f32, 1.2f32)
+    }
+}
+
+/// Dedicated letterpress & woodblock print process renderer.
+@overflow(wrap)
+pub fn render_letterpress(
+    mut sheet_lin: RgbImg,
+    art: RgbImg,
+    p: PressParams,
+    ppmm: f32,
+    seed: i64,
+) needs { std.tasks.Tasks } {
+    let w = sheet_lin.w
+    let h = sheet_lin.h
+    let n = w * h
+    let lp = p.letterpress
+    let rng = rng_for(seed, "letterpress")
+
+    let (main_plate, acc_opt) = separate_letterpress_plates(art, lp.accent_color)
+    let wood: Option<GrayImg> = if lp.woodgrain > 1e-4f32 {
+        .Some(build_woodgrain_mask(h, w, ppmm, lp.woodgrain_angle_deg, mut rng))
+    } else {
+        .None
+    }
+    let press_mask = GrayImg.zeros(w, h)
+
+    apply_lp_plate(mut sheet_lin, main_plate, lp.ink_color, lp, wood, ppmm, mut press_mask, mut rng)
+
+    if acc_opt is .Some(acc) {
+        if lp.accent_color is .Some(acol) {
+            let um2px = ppmm * 1e-3f32
+            let shifted = shift_gray_par(acc, 40.0f32 * um2px, -30.0f32 * um2px, .Constant(0.0f32))
+            apply_lp_plate(mut sheet_lin, shifted, acol, lp, wood, ppmm, mut press_mask, mut rng)
+        }
+    }
+
+    if lp.deboss > 1e-4f32 {
+        apply_deboss_relief(mut sheet_lin, press_mask, lp.deboss, lp.deboss_width_um, lp.light_angle_deg, ppmm)
+    }
+}
+
+priv fn apply_lp_plate(
+    mut sheet_lin: RgbImg,
+    plate: GrayImg,
+    ink_srgb: [f32; 3],
+    lp: LetterpressParams,
+    wood: Option<GrayImg>,
+    ppmm: f32,
+    mut press_mask: GrayImg,
+    mut rng: Prng,
+) needs { std.tasks.Tasks } {
+    if !plate.any_nonzero() { return }
+    let w = plate.w
+    let h = plate.h
+    let n = w * h
+    let bl = gaussian_filter_gray(plate, max_f32(0.045f32 * ppmm, 0.45f32), .Constant(0.0f32))
+    let solid_det = fast_blur_gray(plate, max_f32(0.35f32 * ppmm, 1.0f32), .Constant(0.0f32))
+    let pvar: Option<GrayImg> = if lp.plate_pressure_var > 1e-4f32 {
+        .Some(smooth_noise(h, w, max_f32(14.0f32 * ppmm, 3.0f32), 1.0f32, 1.0f32, mut rng))
+    } else {
+        .None
+    }
+    let lut = InkTransmittanceLut.from_srgb(ink_srgb)
+
+    for i in 0..n {
+        let c = clamp_f32(plate.data[i], 0.0f32, 1.0f32)
+        if c <= 1e-4f32 { continue }
+        if c > press_mask.data[i] { press_mask.data[i] = c }
+        let rim = clamp_f32(c - bl.data[i], 0.0f32, 1.0f32)
+        let solid_int = smoothstep_f32(0.55f32, 0.92f32, solid_det.data[i])
+        let pmult = match pvar {
+            .Some(pv) => clamp_f32(1.0f32 + lp.plate_pressure_var * pv.data[i], 0.45f32, 1.65f32)
+            .None => 1.0f32
+        }
+        let dens = (1.0f32 - 0.18f32 * lp.squash_halo * solid_int + 0.55f32 * lp.squash_halo * rim) * pmult
+        let eff_c = c
+        if wood is .Some(wg) {
+            let pore = wg.data[i] * solid_int * lp.woodgrain
+            eff_c = eff_c * (1.0f32 - 0.40f32 * pore)
+            dens = dens * (1.0f32 - 0.28f32 * pore)
+        }
+        let t = lut.eval(clamp_f32(dens, 0.08f32, 3.0f32))
+        let j = i * 3u64
+        sheet_lin.data[j] = sheet_lin.data[j] * (1.0f32 - eff_c * (1.0f32 - t[0]))
+        sheet_lin.data[j + 1u64] = sheet_lin.data[j + 1u64] * (1.0f32 - eff_c * (1.0f32 - t[1]))
+        sheet_lin.data[j + 2u64] = sheet_lin.data[j + 2u64] * (1.0f32 - eff_c * (1.0f32 - t[2]))
+    }
+}

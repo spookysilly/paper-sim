@@ -1,6 +1,7 @@
-# Rust build outputs
-rust/target/
-studio/target/
+# Blood build outputs & local package cache
+.blood/
+target/
+target-blood/
 
 # Managed runs scratch store & intermediate artifacts
 .papel/

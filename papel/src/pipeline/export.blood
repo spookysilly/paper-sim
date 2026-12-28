@@ -1,0 +1,201 @@
+namespace papel
+
+/// Convert any `PressParams` preset into an equivalent editable composable `Recipe`.
+pub fn export_preset_to_recipe(p: PressParams) -> Recipe {
+    let steps: Vec<PipelineStep> = []
+
+    // 1. Substrate
+    steps.push(.Substrate(SubstrateStep {
+        color: p.paper.color,
+        yellowing: p.paper.yellowing,
+        edge_yellowing: p.paper.edge_yellowing,
+        grain: p.paper.grain,
+        fibres: p.paper.fibres,
+        mottle: p.paper.mottle,
+        mottle_mm: p.paper.mottle_mm,
+        creases: p.paper.creases,
+        fold: 0.0f32,
+        specks: p.paper.specks,
+        flecks: p.paper.flecks,
+        hairs: p.paper.hairs,
+        toning: p.paper.toning,
+        show_through: p.paper.show_through,
+        edge_wear: p.paper.edge_wear,
+    }))
+
+    if p.riso.enabled {
+        let drums: Vec<SpotDrumSpec> = []
+        let offsets = Map.new<str, [f32; 2]>()
+        let lpi = 78.0f32
+        let grain = p.riso.ink_grain
+        for d in p.riso.drums {
+            drums.push(SpotDrumSpec { name: d.name.clone(), color: d.color, density: d.density })
+            offsets.insert(d.name.clone(), d.misregistration_um)
+            lpi = d.lpi
+            grain = d.grain
+        }
+        steps.push(.Separate(.SpotDrums { drums }))
+        if ascii_lower(p.riso.screening) == "grain" {
+            steps.push(.Screen(ScreenStep { plates: .None, method: .StochasticGrain { grain, lpi } }))
+        } else {
+            steps.push(.Screen(ScreenStep {
+                plates: .None,
+                method: .AmHalftone {
+                    lpi, dot_shape: "round", angle: .None, angles: default_angles(),
+                    dot_gain: 0.14f32, gain_compensation: 0.55f32, dot_roughness_um: 8.0f32, min_dot: 0.02f32, shadow_plug: 0.04f32,
+                },
+            }))
+        }
+        steps.push(.Transfer(TransferStep {
+            plates: .None,
+            misregister: .Some(MisregisterSpec { offset_um: .None, offsets_um: offsets, jitter_um: 0.0f32 }),
+            ink_bleed: .None, squash_halo: .None, woodgrain: .None, ink_lay: .None,
+        }))
+        steps.push(.Deposit(DepositStep {
+            clear_plates: true,
+            mode: .Translucent { overprint_multiply: p.riso.overprint_multiply, ink_grain: p.riso.ink_grain, trapping: 1.0f32 },
+        }))
+        if p.riso.roller_marks > 1e-4f32 || p.riso.smudge > 1e-4f32 {
+            steps.push(.SheetFx(SheetFxStep {
+                roller_marks: .Some(RollerMarksFx { strength: p.riso.roller_marks, smudge: p.riso.smudge }),
+            }))
+        }
+    } else if p.cmyk.enabled {
+        steps.push(.Separate(.Cmyk {
+            ucr: p.cmyk.ucr,
+            gcr: 0.0f32,
+            black_start: p.cmyk.black_start,
+            keyline_k: p.cmyk.keep_black_line,
+            ben_day: p.cmyk.ben_day,
+            ink_colors: p.press.ink_colors.clone(),
+            ink_density: p.press.ink_density.clone(),
+        }))
+        steps.push(.Screen(ScreenStep {
+            plates: .None,
+            method: .AmHalftone {
+                lpi: p.press.lpi, dot_shape: p.press.dot_shape.clone(), angle: .None, angles: p.press.angles.clone(),
+                dot_gain: p.press.dot_gain, gain_compensation: p.press.gain_compensation,
+                dot_roughness_um: p.press.dot_roughness_um, min_dot: p.press.min_dot, shadow_plug: p.press.shadow_plug,
+            },
+        }))
+        steps.push(.Transfer(TransferStep {
+            plates: .None,
+            misregister: .Some(MisregisterSpec { offset_um: .None, offsets_um: p.press.misregistration_um.clone(), jitter_um: p.cmyk.plate_jitter_um }),
+            ink_bleed: .None, squash_halo: .None, woodgrain: .None, ink_lay: .None,
+        }))
+        steps.push(.Deposit(DepositStep {
+            clear_plates: true,
+            mode: .Translucent { overprint_multiply: 0.98f32, ink_grain: p.press.ink_grain, trapping: p.cmyk.trapping },
+        }))
+    } else if p.letterpress.enabled {
+        steps.push(.Separate(.Luminance {
+            name: "K", color: p.letterpress.ink_color, density: 1.0f32, contrast: 1.0f32, gamma: 0.88f32,
+            accent_color: p.letterpress.accent_color, accent_name: "accent",
+        }))
+        steps.push(.Transfer(TransferStep {
+            plates: .None,
+            misregister: .None,
+            ink_bleed: .None,
+            squash_halo: if p.letterpress.squash_halo > 1e-4f32 { .Some(SquashHaloSpec { strength: p.letterpress.squash_halo }) } else { .None },
+            woodgrain: if p.letterpress.woodgrain > 1e-4f32 { .Some(WoodgrainSpec { strength: p.letterpress.woodgrain, angle_deg: p.letterpress.woodgrain_angle_deg }) } else { .None },
+            ink_lay: .None,
+        }))
+        steps.push(.Deposit(DepositStep {
+            clear_plates: true,
+            mode: .DebossRelief {
+                depth: p.letterpress.deboss, width_um: p.letterpress.deboss_width_um,
+                light_angle_deg: p.letterpress.light_angle_deg, plate_pressure_var: p.letterpress.plate_pressure_var, pressure_mm: 14.0f32,
+            },
+        }))
+    } else if p.xerox.enabled {
+        steps.push(.SheetFx(SheetFxStep {
+            xerox_copy: .Some(XeroxCopyFx {
+                generations: p.xerox.generations, contrast: p.xerox.contrast, gamma: p.xerox.gamma,
+                threshold: p.xerox.threshold, midtone_breakup: p.xerox.midtone_breakup, toner_mottle: p.xerox.toner_mottle,
+                speckle: p.xerox.speckle, streaks: p.xerox.streaks, border_shadow: p.xerox.border_shadow,
+                skew_per_gen_deg: p.xerox.skew_per_gen_deg, toner_color: p.xerox.toner_color, color_ghost: 0.0f32,
+                paper_color: p.paper.color,
+            }),
+        }))
+    } else if p.thermal.enabled {
+        steps.push(.Separate(.Luminance {
+            name: "thermal", color: p.thermal.ink_color, density: 1.0f32, contrast: p.thermal.contrast, gamma: 1.0f32,
+            accent_color: .None, accent_name: "accent",
+        }))
+        steps.push(.Screen(ScreenStep {
+            plates: .None,
+            method: .Dither { algorithm: p.thermal.dither.clone(), dot_px: p.thermal.dot_px, contrast: p.thermal.contrast },
+        }))
+        steps.push(.Deposit(DepositStep {
+            clear_plates: true,
+            mode: .Translucent { overprint_multiply: 0.98f32, ink_grain: 0.06f32, trapping: 1.0f32 },
+        }))
+        steps.push(.SheetFx(SheetFxStep {
+            thermal_head: .Some(ThermalHeadFx {
+                heat_banding: p.thermal.heat_banding, nozzle_streaks: p.thermal.nozzle_streaks,
+                fade: p.thermal.fade, dot_px: p.thermal.dot_px,
+            }),
+        }))
+    } else {
+        // Legacy publication preset
+        if p.press.process == "process" {
+            steps.push(.Separate(.Cmyk {
+                ucr: 0.55f32, gcr: 0.0f32, black_start: 0.35f32, keyline_k: true, ben_day: false,
+                ink_colors: p.press.ink_colors.clone(), ink_density: p.press.ink_density.clone(),
+            }))
+        } else {
+            let k_col = p.press.ink_colors.get("K") ?? [0.15f32, 0.15f32, 0.15f32]
+            let k_dens = p.press.ink_density.get("K") ?? 1.0f32
+            steps.push(.Separate(.Luminance {
+                name: "K", color: k_col, density: k_dens, contrast: 1.0f32, gamma: 1.0f32,
+                accent_color: .None, accent_name: "accent",
+            }))
+        }
+        steps.push(.Screen(ScreenStep {
+            plates: .None,
+            method: .AmHalftone {
+                lpi: p.press.lpi, dot_shape: p.press.dot_shape.clone(), angle: .None, angles: p.press.angles.clone(),
+                dot_gain: p.press.dot_gain, gain_compensation: p.press.gain_compensation,
+                dot_roughness_um: p.press.dot_roughness_um, min_dot: p.press.min_dot, shadow_plug: p.press.shadow_plug,
+            },
+        }))
+        steps.push(.Deposit(DepositStep {
+            clear_plates: true,
+            mode: .Translucent { overprint_multiply: 0.98f32, ink_grain: p.press.ink_grain, trapping: 0.95f32 },
+        }))
+    }
+
+    // Final scan step
+    steps.push(.SheetFx(SheetFxStep {
+        scan: .Some(ScanFx {
+            blur_um: p.scan.blur_um, noise: p.scan.noise, noise_px: p.scan.noise_px,
+            chroma_noise: p.scan.chroma_noise, skew_deg: p.scan.skew_deg,
+            lighting_falloff: p.scan.lighting_falloff, lighting_angle_deg: p.scan.lighting_angle_deg,
+            edge_shade: p.scan.edge_shade, jpeg_quality: p.scan.jpeg_quality, grey: p.scan.grey,
+        }),
+    }))
+
+    Recipe {
+        name: p.name.clone(),
+        description: match p.meta.get_view("description") { .Some(v) => v.as_str_owned() ?? "", .None => "" },
+        type_preset: p.type_preset_name(),
+        dpi: p.page.dpi,
+        seed: p.page.seed,
+        steps,
+    }
+}
+
+test "composable recipe render and preset export" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let text = read_text_file("presets/recipes/mixed-screen-riso.yaml")?
+        let rec = parse_recipe_str(text)?
+        assert rec.steps.len() >= 8u64
+        let (rgb, alpha) = load_rgba_image("examples/artwork/free-booklet.png")?
+        let art = PageArtwork.from_color_image(rgb, alpha, 300.0f32)
+        let (out, info) = render_recipe(art, rec, 0.18f32, true)?
+        assert out.w > 10u64 && info.timings_ms.len() >= 8u64
+        let riso = load_preset("riso-pink-blue")?
+        let exported = export_preset_to_recipe(riso)
+        assert exported.steps.len() >= 5u64
+    }
+}

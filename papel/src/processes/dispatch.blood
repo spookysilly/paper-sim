@@ -1,0 +1,87 @@
+namespace papel
+
+/// Composite a `PageArtwork` into an sRGB image of size `(w, h)` over pure white.
+pub fn composite_artwork_rgb(art: PageArtwork, w: u64, h: u64, scale: f32, p: PressStageParams) -> RgbImg {
+    if art.source_rgb is .Some(src) {
+        return if src.w == w && src.h == h { src.clone() } else { resize_rgb_bilinear(src, w, h) }
+    }
+    let out = RgbImg.filled(w, h, [1.0f32, 1.0f32, 1.0f32])
+
+    // 1. Alpha-composite photos
+    for item in art.photo {
+        let bx = (item.box_px[0] * scale).round().to_i64()
+        let by = (item.box_px[1] * scale).round().to_i64()
+        let bw = max_u64((item.box_px[2] * scale).round().to_u64(), 1u64)
+        let bh = max_u64((item.box_px[3] * scale).round().to_u64(), 1u64)
+        let rs = resize_rgb_bilinear(item.image, bw, bh)
+        let al_opt: Option<GrayImg> = match item.alpha {
+            .Some(a) => .Some(resize_cov(a, bw, bh))
+            .None => .None
+        }
+        for py in 0..bh {
+            let dy = by + py.to_i64()
+            if dy < 0i64 || dy >= h.to_i64() { continue }
+            for px in 0..bw {
+                let dx = bx + px.to_i64()
+                if dx < 0i64 || dx >= w.to_i64() { continue }
+                let a = match al_opt { .Some(am) => am.get(px, py), .None => 1.0f32 }
+                let src_c = rs.get(px, py)
+                let dst_c = out.get(dx.to_u64(), dy.to_u64())
+                out.set(dx.to_u64(), dy.to_u64(), [
+                    lerp_f32(dst_c[0], src_c[0], a),
+                    lerp_f32(dst_c[1], src_c[1], a),
+                    lerp_f32(dst_c[2], src_c[2], a),
+                ])
+            }
+        }
+    }
+
+    // 2. Multiplicatively composite spot and line plates
+    let order = ["Y", "M", "C", "S", "K"]
+    for ink in order {
+        let col = art.spot_colors.get(ink) ?? (p.ink_colors.get(ink) ?? [0.08f32, 0.08f32, 0.08f32])
+        if art.spot.get_view(ink) is .Some(sp) {
+            let rs: GrayImg = if sp.w == w && sp.h == h { sp.to_owned() } else { resize_cov(sp, w, h) }
+            composite_plate_srgb(mut out, rs, col)
+        }
+        if art.line.get_view(ink) is .Some(ln) {
+            let rs: GrayImg = if ln.w == w && ln.h == h { ln.to_owned() } else { resize_cov(ln, w, h) }
+            composite_plate_srgb(mut out, rs, col)
+        }
+    }
+    out
+}
+
+priv fn composite_plate_srgb(mut out: RgbImg, cov: GrayImg, ink_srgb: [f32; 3]) {
+    let n = out.w * out.h
+    for i in 0..n {
+        let c = clamp_f32(cov.data[i], 0.0f32, 1.0f32)
+        if c <= 1e-5f32 { continue }
+        let j = i * 3u64
+        out.data[j] = out.data[j] * (1.0f32 - c * (1.0f32 - ink_srgb[0]))
+        out.data[j + 1u64] = out.data[j + 1u64] * (1.0f32 - c * (1.0f32 - ink_srgb[1]))
+        out.data[j + 2u64] = out.data[j + 2u64] * (1.0f32 - c * (1.0f32 - ink_srgb[2]))
+    }
+}
+
+/// Dispatch custom print process (priority: riso > xerox > letterpress > thermal > cmyk).
+pub fn render_process(
+    mut sheet_lin: RgbImg,
+    art: RgbImg,
+    p: PressParams,
+    ppmm: f32,
+    dpi: f32,
+    seed: i64,
+) needs { std.tasks.Tasks } {
+    if p.riso.enabled {
+        render_riso(mut sheet_lin, art, p, ppmm, dpi, seed)
+    } else if p.xerox.enabled {
+        render_xerox(mut sheet_lin, art, p, ppmm, seed)
+    } else if p.letterpress.enabled {
+        render_letterpress(mut sheet_lin, art, p, ppmm, seed)
+    } else if p.thermal.enabled {
+        render_thermal(mut sheet_lin, art, p, ppmm, seed)
+    } else if p.cmyk.enabled {
+        render_cmyk(mut sheet_lin, art, p, ppmm, dpi, seed)
+    }
+}

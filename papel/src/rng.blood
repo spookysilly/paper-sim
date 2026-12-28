@@ -1,0 +1,247 @@
+namespace papel
+
+/// Deterministic, fast PRNG for physical print synthesis (SplitMix64-seeded Xoshiro256++).
+/// Supports stage hashing, per-row parallel substreams, normal, Poisson, and Gamma draws.
+@derive(Copy, Eq)
+pub struct Prng {
+    pub s0: u64
+    pub s1: u64
+    pub s2: u64
+    pub s3: u64
+    pub has_spare: bool
+    pub spare: f64
+}
+
+@overflow(wrap)
+pub fn splitmix64_step(x: u64) -> (u64, u64) {
+    let next = x + 0x9e3779b97f4a7c15u64
+    let z = next
+    z = (z ^ (z >> 30u64)) * 0xbf58476d1ce4e5b9u64
+    z = (z ^ (z >> 27u64)) * 0x94d049bb133111ebu64
+    (next, z ^ (z >> 31u64))
+}
+
+@overflow(wrap)
+pub fn stage_seed(seed: i64, stage: str) -> u64 {
+    let s = (seed & 0x7fffffffi64).to_u64()
+    let h: u64 = 0xcbf29ce484222325u64
+    let b: [u8] = stage
+    for i in 0..b.len() {
+        let term = b[i].to_u64() * (i + 1u64)
+        h = (h ^ term) * 0x100000001b3u64
+    }
+    let rot = (h << 17u64) | (h >> 47u64)
+    s ^ rot ^ 0x517cc1b727220a95u64
+}
+
+@overflow(wrap)
+pub fn Prng.from_u64(seed: u64) -> Prng {
+    let st = seed
+    let (st1, a) = splitmix64_step(st)
+    let (st2, b) = splitmix64_step(st1)
+    let (st3, c) = splitmix64_step(st2)
+    let (_, d) = splitmix64_step(st3)
+    Prng { s0: a, s1: b, s2: c, s3: d, has_spare: false, spare: 0.0 }
+}
+
+pub fn rng_for(seed: i64, stage: str) -> Prng {
+    Prng.from_u64(stage_seed(seed, stage))
+}
+
+@overflow(wrap)
+pub fn row_rng(base_seed: u64, row: u64) -> Prng {
+    Prng.from_u64(base_seed ^ (row * 0x9e3779b97f4a7c15u64) ^ 0xd1b54a32d192ed03u64)
+}
+
+@overflow(wrap)
+@inline
+priv fn rotl64(x: u64, k: u64) -> u64 {
+    (x << k) | (x >> (64u64 - k))
+}
+
+@overflow(wrap)
+@inline
+pub fn Prng.next_u64(mut r: Prng) -> u64 {
+    let res = rotl64(r.s0 + r.s3, 23u64) + r.s0
+    let t = r.s1 << 17u64
+    r.s2 = r.s2 ^ r.s0
+    r.s3 = r.s3 ^ r.s1
+    r.s1 = r.s1 ^ r.s2
+    r.s0 = r.s0 ^ r.s3
+    r.s2 = r.s2 ^ t
+    r.s3 = rotl64(r.s3, 45u64)
+    res
+}
+
+@inline
+pub fn Prng.next_u32(mut r: Prng) -> u32 {
+    (r.next_u64() >> 32u64).to_u32()
+}
+
+/// Uniform f64 in [0, 1).
+@inline
+pub fn Prng.next_f64(mut r: Prng) -> f64 {
+    (r.next_u64() >> 11u64).to_f64() * (1.0 / 9007199254740992.0)
+}
+
+/// Uniform f32 in [0, 1).
+@inline
+pub fn Prng.next_f32(mut r: Prng) -> f32 {
+    (r.next_u64() >> 40u64).to_f32() * (1.0f32 / 16777216.0f32)
+}
+
+@inline
+pub fn Prng.range_f32(mut r: Prng, lo: f32, hi: f32) -> f32 {
+    lo + (hi - lo) * r.next_f32()
+}
+
+@inline
+pub fn Prng.range_f64(mut r: Prng, lo: f64, hi: f64) -> f64 {
+    lo + (hi - lo) * r.next_f64()
+}
+
+pub fn Prng.below(mut r: Prng, n: u64) -> u64 {
+    if n <= 1u64 { return 0u64 }
+    let threshold = (0u64.wrapping_sub(n)) % n
+    loop {
+        let v = r.next_u64()
+        if v >= threshold { break v % n }
+    }
+}
+
+pub fn Prng.range_i64(mut r: Prng, lo: i64, hi: i64) -> i64 {
+    if hi <= lo { return lo }
+    let span = (hi - lo).to_u64()
+    lo + r.below(span).to_i64()
+}
+
+/// Standard normal N(0, 1) via Marsaglia polar method with cached spare (zero sin/cos).
+@overflow(wrap)
+@inline
+pub fn Prng.normal_f64(mut r: Prng) -> f64 {
+    if r.has_spare {
+        r.has_spare = false
+        return r.spare
+    }
+    loop {
+        let u = r.next_f64() * 2.0 - 1.0
+        let v = r.next_f64() * 2.0 - 1.0
+        let s = u * u + v * v
+        if s > 1e-15 && s < 1.0 {
+            let m = (-2.0 * s.ln() / s).sqrt()
+            r.spare = v * m
+            r.has_spare = true
+            return u * m
+        }
+    }
+}
+
+@inline
+pub fn Prng.normal_f32(mut r: Prng) -> f32 {
+    r.normal_f64().to_f32()
+}
+
+/// Poisson(lambda) draw: Knuth for small lambda, PTRD / normal approximation for larger lambda.
+pub fn Prng.poisson(mut r: Prng, lambda: f64) -> u64 {
+    if lambda <= 0.0 || !lambda.is_finite() { return 0u64 }
+    if lambda < 30.0 {
+        let l = (-lambda).exp()
+        let k: u64 = 0u64
+        let p = 1.0
+        loop {
+            k = k + 1u64
+            p = p * r.next_f64()
+            if p <= l { break k - 1u64 }
+        }
+    } else {
+        // Normal approximation is accurate and O(1) for lambda >= 30 (and exact enough for print specks/marks)
+        let v = (lambda + lambda.sqrt() * r.normal_f64()).round()
+        if v <= 0.0 { 0u64 } else { v.to_u64() }
+    }
+}
+
+/// Gamma(shape, scale) via Marsaglia-Tsang method.
+pub fn Prng.gamma_f64(mut r: Prng, shape: f64, scale: f64) -> f64 {
+    if shape <= 0.0 || scale <= 0.0 { return 0.0 }
+    if shape < 1.0 {
+        let u = max_f64(r.next_f64(), 1e-15)
+        return r.gamma_f64(shape + 1.0, scale) * u.pow(1.0 / shape)
+    }
+    let d = shape - 1.0 / 3.0
+    let c = 1.0 / (9.0 * d).sqrt()
+    loop {
+        let x = r.normal_f64()
+        let v0 = 1.0 + c * x
+        if v0 <= 0.0 { continue }
+        let v = v0 * v0 * v0
+        let u = r.next_f64()
+        let x2 = x * x
+        if u < 1.0 - 0.0331 * x2 * x2 {
+            break d * v * scale
+        }
+        if u.ln() < 0.5 * x2 + d * (1.0 - v + v.ln()) {
+            break d * v * scale
+        }
+    }
+}
+
+pub fn Prng.shuffle_u64(mut r: Prng, mut xs: [u64]) {
+    let n = xs.len()
+    if n <= 1u64 { return }
+    let i = n - 1u64
+    while i > 0u64 {
+        let j = r.below(i + 1u64)
+        let tmp = xs[i]
+        xs[i] = xs[j]
+        xs[j] = tmp
+        i = i - 1u64
+    }
+}
+
+/// Choose `k` distinct indices from `0..n` without replacement.
+pub fn Prng.choice_indices(mut r: Prng, n: u64, k_in: u64) -> Vec<u64> {
+    let k = min_u64(k_in, n)
+    if k == 0u64 { return [] }
+    if n <= 10000u64 || k * 4u64 > n {
+        let pool = Vec.with_capacity<u64>(n)
+        for i in 0..n { pool.push(i) }
+        for i in 0..k {
+            let j = i + r.below(n - i)
+            let tmp = pool[i]
+            pool[i] = pool[j]
+            pool[j] = tmp
+        }
+        let out = Vec.with_capacity<u64>(k)
+        for i in 0..k { out.push(pool[i]) }
+        out
+    } else {
+        // Floyd's algorithm for sparse k << n
+        let seen = Set.new<u64>()
+        let out = Vec.with_capacity<u64>(k)
+        let start = n - k
+        for j in start..n {
+            let t = r.below(j + 1u64)
+            let pick = if seen.contains(t) { j } else { t }
+            let _ = seen.insert(pick)
+            out.push(pick)
+        }
+        r.shuffle_u64(mut out)
+        out
+    }
+}
+
+test "prng determinism and distributions" {
+    let r1 = rng_for(42i64, "paper")
+    let r2 = rng_for(42i64, "paper")
+    for _ in 0..16 {
+        assert r1.next_u64() == r2.next_u64()
+    }
+    let sum = 0.0
+    for _ in 0..2000 {
+        sum = sum + r1.normal_f64()
+    }
+    let mean = sum / 2000.0
+    assert mean.abs() < 0.15
+    let picks = r1.choice_indices(100u64, 10u64)
+    assert picks.len() == 10u64
+}

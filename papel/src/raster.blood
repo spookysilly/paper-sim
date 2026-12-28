@@ -1,0 +1,456 @@
+namespace papel
+
+// ============================================================================
+// Pure-Blood Analytic Anti-Aliased 2D Vector Rasterizer & Ink Canvas
+// Zero tiny-skia / zero C FFI: exact scanline area-coverage rasterization.
+// ============================================================================
+
+pub struct InkCanvas {
+    pub w: u64
+    pub h: u64
+    pub cov: GrayImg
+    pub photos: Vec<PhotoItem>
+}
+
+pub fn InkCanvas.new(w: u64, h: u64) -> InkCanvas {
+    InkCanvas { w, h, cov: GrayImg.zeros(w, h), photos: [] }
+}
+
+@derive(Copy)
+priv struct EdgeSeg {
+    x0: f32
+    y0: f32
+    x1: f32
+    y1: f32
+    dir: f32 // +1.0 downward, -1.0 upward
+}
+
+/// Fill an arbitrary vector path with exact analytic anti-aliased coverage (non-zero winding rule).
+/// When `knockout` is true, erases ink (DestinationOut) for reverse bands and starbursts.
+pub fn InkCanvas.fill_path(mut c: InkCanvas, cmds: [PathCmd], knockout: bool) {
+    if cmds.is_empty() || c.w == 0u64 || c.h == 0u64 { return }
+    let edges: Vec<EdgeSeg> = []
+    let cx = 0.0f32
+    let cy = 0.0f32
+    let sx = 0.0f32
+    let sy = 0.0f32
+    let has_sub = false
+
+    for cmd in cmds {
+        match cmd {
+            .MoveTo(x, y) => {
+                if has_sub { push_edge(mut edges, cx, cy, sx, sy) }
+                cx = x; cy = y; sx = x; sy = y; has_sub = true
+            }
+            .LineTo(x, y) => {
+                push_edge(mut edges, cx, cy, x, y)
+                cx = x; cy = y
+            }
+            .QuadTo(qx, qy, x, y) => {
+                flatten_quad(mut edges, cx, cy, qx, qy, x, y, 0u64)
+                cx = x; cy = y
+            }
+            .CubicTo(c1x, c1y, c2x, c2y, x, y) => {
+                flatten_cubic(mut edges, cx, cy, c1x, c1y, c2x, c2y, x, y, 0u64)
+                cx = x; cy = y
+            }
+            .Close => {
+                if has_sub {
+                    push_edge(mut edges, cx, cy, sx, sy)
+                    cx = sx; cy = sy; has_sub = false
+                }
+            }
+        }
+    }
+    if has_sub { push_edge(mut edges, cx, cy, sx, sy) }
+    if edges.is_empty() { return }
+
+    // Bounding box of edges clamped to canvas
+    let min_y = edges[0].y0
+    let max_y = edges[0].y1
+    let min_x = min_f32(edges[0].x0, edges[0].x1)
+    let max_x = max_f32(edges[0].x0, edges[0].x1)
+    for e in edges {
+        if e.y0 < min_y { min_y = e.y0 }
+        if e.y1 > max_y { max_y = e.y1 }
+        let lo = min_f32(e.x0, e.x1)
+        let hi = max_f32(e.x0, e.x1)
+        if lo < min_x { min_x = lo }
+        if hi > max_x { max_x = hi }
+    }
+    let iy0 = clamp_i64(min_y.floor().to_i64(), 0i64, c.h.to_i64() - 1i64).to_u64()
+    let iy1 = clamp_i64(max_y.ceil().to_i64(), 0i64, c.h.to_i64()).to_u64()
+    let ix0 = clamp_i64(min_x.floor().to_i64() - 1i64, 0i64, c.w.to_i64() - 1i64).to_u64()
+    let ix1 = clamp_i64(max_x.ceil().to_i64() + 1i64, 0i64, c.w.to_i64()).to_u64()
+    if iy1 <= iy0 || ix1 <= ix0 { return }
+
+    let span_w = ix1 - ix0
+    let row_cov = Vec.filled<f32>(span_w + 1u64, 0.0f32)
+    let row_area = Vec.filled<f32>(span_w + 1u64, 0.0f32)
+
+    for y in iy0..iy1 {
+        for i in 0..=span_w { row_cov[i] = 0.0f32; row_area[i] = 0.0f32 }
+        let y_top = y.to_f32()
+        let y_bot = y_top + 1.0f32
+
+        for e in edges {
+            if e.y1 <= y_top || e.y0 >= y_bot { continue }
+            let sy0 = max_f32(e.y0, y_top)
+            let sy1 = min_f32(e.y1, y_bot)
+            let dy = sy1 - sy0
+            if dy <= 1e-6f32 { continue }
+            let inv_ey = 1.0f32 / (e.y1 - e.y0)
+            let sx0 = e.x0 + (e.x1 - e.x0) * ((sy0 - e.y0) * inv_ey)
+            let sx1 = e.x0 + (e.x1 - e.x0) * ((sy1 - e.y0) * inv_ey)
+            let wdir = e.dir * dy
+
+            let x_lo = min_f32(sx0, sx1)
+            let x_hi = max_f32(sx0, sx1)
+            let px0 = x_lo.floor().to_i64()
+            let px1 = x_hi.floor().to_i64()
+            let left_bound = ix0.to_i64()
+            let right_bound = ix1.to_i64()
+
+            if px0 == px1 {
+                if px0 < left_bound {
+                    row_cov[0] = row_cov[0] + wdir
+                } else if px0 < right_bound {
+                    let li = (px0 - left_bound).to_u64()
+                    let x_mid = 0.5f32 * (sx0 + sx1) - px0.to_f32()
+                    row_area[li] = row_area[li] + wdir * (1.0f32 - x_mid)
+                    row_cov[li + 1u64] = row_cov[li + 1u64] + wdir
+                }
+            } else {
+                // Edge crosses multiple pixel columns within scanline y
+                let dx = sx1 - sx0
+                let inv_dx = 1.0f32 / dx
+                let px_start = max_i64(px0, left_bound)
+                let px_end = min_i64(px1, right_bound - 1i64)
+                if px0 < left_bound {
+                    let t_clip = clamp_f32((left_bound.to_f32() - sx0) * inv_dx, 0.0f32, 1.0f32)
+                    let frac_left = if dx > 0.0f32 { t_clip } else { 1.0f32 - t_clip }
+                    row_cov[0] = row_cov[0] + wdir * frac_left
+                }
+                for px in px_start..=px_end {
+                    let c0 = max_f32(x_lo, px.to_f32())
+                    let c1 = min_f32(x_hi, (px + 1i64).to_f32())
+                    if c1 <= c0 { continue }
+                    let seg_dy = dy * ((c1 - c0) / max_f32(x_hi - x_lo, 1e-6f32))
+                    let seg_w = e.dir * seg_dy
+                    let li = (px - left_bound).to_u64()
+                    let mid = 0.5f32 * (c0 + c1) - px.to_f32()
+                    row_area[li] = row_area[li] + seg_w * (1.0f32 - mid)
+                    row_cov[li + 1u64] = row_cov[li + 1u64] + seg_w
+                }
+            }
+        }
+
+        let acc = 0.0f32
+        let dst_row = y * c.w + ix0
+        for i in 0..span_w {
+            acc = acc + row_cov[i]
+            let a = clamp_f32((acc + row_area[i]).abs(), 0.0f32, 1.0f32)
+            if a > 1e-4f32 {
+                let dst = c.cov.data[dst_row + i]
+                if knockout {
+                    c.cov.data[dst_row + i] = dst * (1.0f32 - a)
+                } else {
+                    c.cov.data[dst_row + i] = a + dst * (1.0f32 - a)
+                }
+            }
+        }
+    }
+}
+
+priv fn push_edge(mut edges: Vec<EdgeSeg>, x0: f32, y0: f32, x1: f32, y1: f32) {
+    if (y1 - y0).abs() <= 1e-5f32 { return }
+    if y0 < y1 {
+        edges.push(EdgeSeg { x0, y0, x1, y1, dir: 1.0f32 })
+    } else {
+        edges.push(EdgeSeg { x0: x1, y0: y1, x1: x0, y1: y0, dir: -1.0f32 })
+    }
+}
+
+priv fn flatten_quad(mut edges: Vec<EdgeSeg>, x0: f32, y0: f32, cx: f32, cy: f32, x1: f32, y1: f32, depth: u64) {
+    let mx = 0.5f32 * (x0 + x1)
+    let my = 0.5f32 * (y0 + y1)
+    let dx = cx - mx
+    let dy = cy - my
+    if depth >= 7u64 || dx * dx + dy * dy <= 0.04f32 {
+        push_edge(mut edges, x0, y0, x1, y1)
+        return
+    }
+    let ax = 0.5f32 * (x0 + cx)
+    let ay = 0.5f32 * (y0 + cy)
+    let bx = 0.5f32 * (cx + x1)
+    let by = 0.5f32 * (cy + y1)
+    let midx = 0.5f32 * (ax + bx)
+    let midy = 0.5f32 * (ay + by)
+    flatten_quad(mut edges, x0, y0, ax, ay, midx, midy, depth + 1u64)
+    flatten_quad(mut edges, midx, midy, bx, by, x1, y1, depth + 1u64)
+}
+
+priv fn flatten_cubic(
+    mut edges: Vec<EdgeSeg>,
+    x0: f32, y0: f32, c1x: f32, c1y: f32, c2x: f32, c2y: f32, x1: f32, y1: f32,
+    depth: u64,
+) {
+    let d1 = dist_pt_to_line_sq(c1x, c1y, x0, y0, x1, y1)
+    let d2 = dist_pt_to_line_sq(c2x, c2y, x0, y0, x1, y1)
+    if depth >= 7u64 || max_f32(d1, d2) <= 0.04f32 {
+        push_edge(mut edges, x0, y0, x1, y1)
+        return
+    }
+    let x01 = 0.5f32 * (x0 + c1x); let y01 = 0.5f32 * (y0 + c1y)
+    let x12 = 0.5f32 * (c1x + c2x); let y12 = 0.5f32 * (c1y + c2y)
+    let x23 = 0.5f32 * (c2x + x1); let y23 = 0.5f32 * (c2y + y1)
+    let x012 = 0.5f32 * (x01 + x12); let y012 = 0.5f32 * (y01 + y12)
+    let x123 = 0.5f32 * (x12 + x23); let y123 = 0.5f32 * (y12 + y23)
+    let mx = 0.5f32 * (x012 + x123); let my = 0.5f32 * (y012 + y123)
+    flatten_cubic(mut edges, x0, y0, x01, y01, x012, y012, mx, my, depth + 1u64)
+    flatten_cubic(mut edges, mx, my, x123, y123, x23, y23, x1, y1, depth + 1u64)
+}
+
+@inline
+priv fn dist_pt_to_line_sq(px: f32, py: f32, x0: f32, y0: f32, x1: f32, y1: f32) -> f32 {
+    let vx = x1 - x0
+    let vy = y1 - y0
+    let l2 = vx * vx + vy * vy
+    if l2 <= 1e-6f32 {
+        let dx = px - x0
+        let dy = py - y0
+        return dx * dx + dy * dy
+    }
+    let cross = (px - x0) * vy - (py - y0) * vx
+    (cross * cross) / l2
+}
+
+// ============================================================================
+// Vector Shapes, Rules, Ornaments, Starbursts & Glyph Blitting
+// ============================================================================
+
+pub fn InkCanvas.fill_rect(mut c: InkCanvas, x: f32, y: f32, w: f32, h: f32, knockout: bool) {
+    if w <= 0.0f32 || h <= 0.0f32 { return }
+    let cmds = [
+        PathCmd.MoveTo(x, y),
+        PathCmd.LineTo(x + w, y),
+        PathCmd.LineTo(x + w, y + h),
+        PathCmd.LineTo(x, y + h),
+        PathCmd.Close,
+    ]
+    c.fill_path(cmds, knockout)
+}
+
+pub fn InkCanvas.draw_hline(mut c: InkCanvas, x0: f32, x1: f32, y: f32, width: f32) {
+    let lw = max_f32(width, 0.75f32)
+    c.fill_rect(min_f32(x0, x1), y - 0.5f32 * lw, (x1 - x0).abs(), lw, false)
+}
+
+pub fn InkCanvas.draw_vline(mut c: InkCanvas, x: f32, y0: f32, y1: f32, width: f32) {
+    let lw = max_f32(width, 0.75f32)
+    c.fill_rect(x - 0.5f32 * lw, min_f32(y0, y1), lw, (y1 - y0).abs(), false)
+}
+
+pub fn InkCanvas.stroke_rect(mut c: InkCanvas, x: f32, y: f32, w: f32, h: f32, width: f32, dashed: bool, dash_px: f32) {
+    let lw = max_f32(width, 0.75f32)
+    if !dashed {
+        c.draw_hline(x, x + w, y, lw)
+        c.draw_hline(x, x + w, y + h, lw)
+        c.draw_vline(x, y, y + h, lw)
+        c.draw_vline(x + w, y, y + h, lw)
+    } else {
+        let step = max_f32(dash_px, 2.0f32)
+        let cx = x
+        while cx < x + w {
+            let nx = min_f32(cx + step, x + w)
+            c.draw_hline(cx, nx, y, lw)
+            c.draw_hline(cx, nx, y + h, lw)
+            cx = cx + 2.0f32 * step
+        }
+        let cy = y
+        while cy < y + h {
+            let ny = min_f32(cy + step, y + h)
+            c.draw_vline(x, cy, ny, lw)
+            c.draw_vline(x + w, cy, ny, lw)
+            cy = cy + 2.0f32 * step
+        }
+    }
+}
+
+pub fn InkCanvas.draw_double_rect(mut c: InkCanvas, x: f32, y: f32, w: f32, h: f32, base_w: f32) {
+    let outer_w = max_f32(base_w * 1.15f32, 0.85f32)
+    let gap = max_f32(base_w * 2.4f32, 2.5f32)
+    let inner_w = max_f32(base_w * 0.85f32, 0.75f32)
+    c.stroke_rect(x, y, w, h, outer_w, false, 0.0f32)
+    if w > 2.0f32 * gap && h > 2.0f32 * gap {
+        c.stroke_rect(x + gap, y + gap, w - 2.0f32 * gap, h - 2.0f32 * gap, inner_w, false, 0.0f32)
+    }
+}
+
+pub fn InkCanvas.draw_ornament(mut c: InkCanvas, x0: f32, x1: f32, y: f32, size: f32) {
+    let mid = 0.5f32 * (x0 + x1)
+    let d = max_f32(size * 0.45f32, 2.0f32)
+    let lw = max_f32(size * 0.12f32, 0.75f32)
+    if mid - x0 > d * 3.0f32 {
+        c.draw_hline(x0, mid - d * 2.2f32, y, lw)
+        c.draw_hline(mid + d * 2.2f32, x1, y, lw)
+    }
+    let diamond = [
+        PathCmd.MoveTo(mid, y - d),
+        PathCmd.LineTo(mid + d, y),
+        PathCmd.LineTo(mid, y + d),
+        PathCmd.LineTo(mid - d, y),
+        PathCmd.Close,
+    ]
+    c.fill_path(diamond, false)
+}
+
+pub fn InkCanvas.draw_starburst(mut c: InkCanvas, cx: f32, cy: f32, radius: f32) {
+    let spikes: u64 = 18u64
+    let r_in = radius * 0.78f32
+    let cmds = Vec.with_capacity<PathCmd>(spikes * 2u64 + 2u64)
+    for i in 0..(spikes * 2u64) {
+        let ang = (i.to_f32() / (spikes * 2u64).to_f32()) * TAU_F32
+        let r = if (i & 1u64) == 0u64 { radius } else { r_in }
+        let px = cx + ang.cos() * r
+        let py = cy + ang.sin() * r
+        if i == 0u64 { cmds.push(.MoveTo(px, py)) } else { cmds.push(.LineTo(px, py)) }
+    }
+    cmds.push(.Close)
+    c.fill_path(cmds, false)
+}
+
+/// Draw a single glyph outline from `FontFace` at baseline `(ox, oy)` with pixel em-size `size_px`.
+pub fn InkCanvas.draw_glyph(
+    mut c: InkCanvas,
+    face: FontFace,
+    gid: u16,
+    ox: f32,
+    oy: f32,
+    size_px: f32,
+    synth_italic: bool,
+    knockout: bool,
+) {
+    let raw: Vec<PathCmd> = []
+    face.glyph_outline(gid, mut raw)
+    if raw.is_empty() { return }
+    let scale = size_px / face.units_per_em
+    let slant = if synth_italic { 0.21f32 } else { 0.0f32 }
+    let xformed = Vec.with_capacity<PathCmd>(raw.len())
+    for cmd in raw {
+        match cmd {
+            .MoveTo(x, y) => xformed.push(.MoveTo(ox + (x + y * slant) * scale, oy - y * scale))
+            .LineTo(x, y) => xformed.push(.LineTo(ox + (x + y * slant) * scale, oy - y * scale))
+            .QuadTo(qx, qy, x, y) => xformed.push(.QuadTo(
+                ox + (qx + qy * slant) * scale, oy - qy * scale,
+                ox + (x + y * slant) * scale, oy - y * scale,
+            ))
+            .CubicTo(c1x, c1y, c2x, c2y, x, y) => xformed.push(.CubicTo(
+                ox + (c1x + c1y * slant) * scale, oy - c1y * scale,
+                ox + (c2x + c2y * slant) * scale, oy - c2y * scale,
+                ox + (x + y * slant) * scale, oy - y * scale,
+            ))
+            .Close => xformed.push(.Close)
+        }
+    }
+    c.fill_path(xformed, knockout)
+}
+
+// ============================================================================
+// Built-in 5x7 Uppercase Bitmap Font (for `papel sweep` contact sheet labels)
+// ============================================================================
+
+priv fn glyph5x7(ch: u8) -> [u8; 7] {
+    if ch == 65u8 { return [14u8, 17u8, 17u8, 31u8, 17u8, 17u8, 17u8] } // A
+    if ch == 66u8 { return [30u8, 17u8, 17u8, 30u8, 17u8, 17u8, 30u8] } // B
+    if ch == 67u8 { return [14u8, 17u8, 16u8, 16u8, 16u8, 17u8, 14u8] } // C
+    if ch == 68u8 { return [28u8, 18u8, 17u8, 17u8, 17u8, 18u8, 28u8] } // D
+    if ch == 69u8 { return [31u8, 16u8, 16u8, 30u8, 16u8, 16u8, 31u8] } // E
+    if ch == 70u8 { return [31u8, 16u8, 16u8, 30u8, 16u8, 16u8, 16u8] } // F
+    if ch == 71u8 { return [14u8, 17u8, 16u8, 23u8, 17u8, 17u8, 15u8] } // G
+    if ch == 72u8 { return [17u8, 17u8, 17u8, 31u8, 17u8, 17u8, 17u8] } // H
+    if ch == 73u8 { return [14u8,  4u8,  4u8,  4u8,  4u8,  4u8, 14u8] } // I
+    if ch == 74u8 { return [ 7u8,  2u8,  2u8,  2u8, 18u8, 18u8, 12u8] } // J
+    if ch == 75u8 { return [17u8, 18u8, 20u8, 24u8, 20u8, 18u8, 17u8] } // K
+    if ch == 76u8 { return [16u8, 16u8, 16u8, 16u8, 16u8, 16u8, 31u8] } // L
+    if ch == 77u8 { return [17u8, 27u8, 21u8, 21u8, 17u8, 17u8, 17u8] } // M
+    if ch == 78u8 { return [17u8, 25u8, 21u8, 19u8, 17u8, 17u8, 17u8] } // N
+    if ch == 79u8 { return [14u8, 17u8, 17u8, 17u8, 17u8, 17u8, 14u8] } // O
+    if ch == 80u8 { return [30u8, 17u8, 17u8, 30u8, 16u8, 16u8, 16u8] } // P
+    if ch == 81u8 { return [14u8, 17u8, 17u8, 17u8, 21u8, 18u8, 13u8] } // Q
+    if ch == 82u8 { return [30u8, 17u8, 17u8, 30u8, 20u8, 18u8, 17u8] } // R
+    if ch == 83u8 { return [15u8, 16u8, 16u8, 14u8,  1u8,  1u8, 30u8] } // S
+    if ch == 84u8 { return [31u8,  4u8,  4u8,  4u8,  4u8,  4u8,  4u8] } // T
+    if ch == 85u8 { return [17u8, 17u8, 17u8, 17u8, 17u8, 17u8, 14u8] } // U
+    if ch == 86u8 { return [17u8, 17u8, 17u8, 17u8, 17u8, 10u8,  4u8] } // V
+    if ch == 87u8 { return [17u8, 17u8, 17u8, 21u8, 21u8, 27u8, 17u8] } // W
+    if ch == 88u8 { return [17u8, 17u8, 10u8,  4u8, 10u8, 17u8, 17u8] } // X
+    if ch == 89u8 { return [17u8, 17u8, 10u8,  4u8,  4u8,  4u8,  4u8] } // Y
+    if ch == 90u8 { return [31u8,  1u8,  2u8,  4u8,  8u8, 16u8, 31u8] } // Z
+    if ch == 48u8 { return [14u8, 17u8, 19u8, 21u8, 25u8, 17u8, 14u8] } // 0
+    if ch == 49u8 { return [ 4u8, 12u8,  4u8,  4u8,  4u8,  4u8, 14u8] } // 1
+    if ch == 50u8 { return [14u8, 17u8,  1u8,  6u8,  8u8, 16u8, 31u8] } // 2
+    if ch == 51u8 { return [30u8,  1u8,  1u8, 14u8,  1u8,  1u8, 30u8] } // 3
+    if ch == 52u8 { return [ 2u8,  6u8, 10u8, 18u8, 31u8,  2u8,  2u8] } // 4
+    if ch == 53u8 { return [31u8, 16u8, 30u8,  1u8,  1u8, 17u8, 14u8] } // 5
+    if ch == 54u8 { return [14u8, 16u8, 30u8, 17u8, 17u8, 17u8, 14u8] } // 6
+    if ch == 55u8 { return [31u8,  1u8,  2u8,  4u8,  8u8,  8u8,  8u8] } // 7
+    if ch == 56u8 { return [14u8, 17u8, 17u8, 14u8, 17u8, 17u8, 14u8] } // 8
+    if ch == 57u8 { return [14u8, 17u8, 17u8, 15u8,  1u8,  1u8, 14u8] } // 9
+    if ch == 46u8 { return [ 0u8,  0u8,  0u8,  0u8,  0u8, 12u8, 12u8] } // .
+    if ch == 45u8 { return [ 0u8,  0u8,  0u8, 31u8,  0u8,  0u8,  0u8] } // -
+    if ch == 61u8 { return [ 0u8,  0u8, 31u8,  0u8, 31u8,  0u8,  0u8] } // =
+    if ch == 58u8 { return [ 0u8, 12u8, 12u8,  0u8, 12u8, 12u8,  0u8] } // :
+    if ch == 95u8 { return [ 0u8,  0u8,  0u8,  0u8,  0u8,  0u8, 31u8] } // _
+    if ch == 47u8 { return [ 1u8,  2u8,  2u8,  4u8,  8u8,  8u8, 16u8] } // /
+    [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+}
+
+pub fn draw_bitmap_text_rgb(mut dst: RgbImg, x0: u64, y0: u64, text: str, scale: u64, color: [f32; 3]) {
+    let up = ascii_upper(text)
+    let b: [u8] = up
+    let sc = max_u64(scale, 1u64)
+    let cx = x0
+    for ch in b {
+        let rows = glyph5x7(ch)
+        for ry in 0..7u64 {
+            let bits = rows[ry]
+            for rx in 0..5u64 {
+                if ((bits >> (4u64 - rx).to_u8()) & 1u8) != 0u8 {
+                    for sy in 0..sc {
+                        let py = y0 + ry * sc + sy
+                        if py >= dst.h { continue }
+                        for sx in 0..sc {
+                            let px = cx + rx * sc + sx
+                            if px < dst.w { dst.set(px, py, color) }
+                        }
+                    }
+                }
+            }
+        }
+        cx = cx + 6u64 * sc
+    }
+}
+
+test "pure-blood vector rasterizer and system font outline" {
+    provide { std.sys.Host } {
+        let c = InkCanvas.new(64u64, 64u64)
+        c.fill_rect(10.0f32, 10.0f32, 20.0f32, 20.0f32, false)
+        assert c.cov.get(20u64, 20u64) > 0.99f32
+        assert c.cov.get(2u64, 2u64) < 0.01f32
+        c.fill_rect(15.0f32, 15.0f32, 10.0f32, 10.0f32, true)
+        assert c.cov.get(20u64, 20u64) < 0.01f32
+
+        // Test parsing a macOS system font if present
+        let sys_font = "/System/Library/Fonts/Supplemental/Georgia.ttf"
+        if try { std.sys.Fs.exists(sys_font)? } catch { _ => false } {
+            let bytes = read_bytes_file(sys_font)?
+            let face = FontFace.parse(move bytes, 0u64)?
+            let gid = face.glyph_id(65u32) // 'A'
+            assert gid > 0u16
+            let c2 = InkCanvas.new(64u64, 64u64)
+            c2.draw_glyph(face, gid, 8.0f32, 52.0f32, 44.0f32, false, false)
+            assert c2.cov.any_nonzero()
+        }
+    }
+}

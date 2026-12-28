@@ -9,7 +9,7 @@ description: >-
 
 # papel
 
-Physical print simulator CLI (`papel`, or `./rust/target/release/papel` inside `paper-sim`).
+Physical print simulator CLI (`papel`, or `./target/papel` built via `blood build papel.main --opt 3 -o target/papel` inside `paper-sim`).
 
 ## Source Rule
 

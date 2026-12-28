@@ -1,0 +1,6 @@
+Workspace {
+    members: ["papel", "papel-studio"]
+    grants: [
+        Grant { via: ["watch", "walk"], caps: [.Env, .Fs], allow_ffi: true }
+    ]
+}

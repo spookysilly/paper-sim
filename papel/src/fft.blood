@@ -1,0 +1,126 @@
+namespace papel
+
+// ============================================================================
+// Pure-Blood Radix-2 1D & 2D FFT (for 32/64/128 tile halftone power spectra)
+// ============================================================================
+
+/// In-place radix-2 Cooley-Tukey 1D FFT (`re.len() == im.len() == power of 2`).
+pub fn fft_1d(mut re: [f64], mut im: [f64]) {
+    let n = re.len()
+    if n <= 1u64 { return }
+
+    // Bit-reversal permutation
+    let j: u64 = 0u64
+    for i in 1..n {
+        let bit = n >> 1u64
+        while (j & bit) != 0u64 {
+            j = j ^ bit
+            bit = bit >> 1u64
+        }
+        j = j ^ bit
+        if i < j {
+            let tr = re[i]; re[i] = re[j]; re[j] = tr
+            let ti = im[i]; im[i] = im[j]; im[j] = ti
+        }
+    }
+
+    // Butterfly stages
+    let len: u64 = 2u64
+    while len <= n {
+        let half = len >> 1u64
+        let ang = -TAU_F64 / len.to_f64()
+        let wlen_r = ang.cos()
+        let wlen_i = ang.sin()
+        let i: u64 = 0u64
+        while i < n {
+            let wr = 1.0
+            let wi = 0.0
+            for k in 0..half {
+                let u_idx = i + k
+                let v_idx = u_idx + half
+                let ur = re[u_idx]
+                let ui = im[u_idx]
+                let vr = re[v_idx] * wr - im[v_idx] * wi
+                let vi = re[v_idx] * wi + im[v_idx] * wr
+                re[u_idx] = ur + vr
+                im[u_idx] = ui + vi
+                re[v_idx] = ur - vr
+                im[v_idx] = ui - vi
+                let nwr = wr * wlen_r - wi * wlen_i
+                wi = wr * wlen_i + wi * wlen_r
+                wr = nwr
+            }
+            i = i + len
+        }
+        len = len << 1u64
+    }
+}
+
+/// Compute 2D FFTshift power spectrum (`n x n`, `n` power of 2) of a real tile with Hann window.
+pub fn fft2_hann_power(tile: [f64], n: u64) -> Vec<f64> {
+    let re = Vec.filled<f64>(n * n, 0.0)
+    let im = Vec.filled<f64>(n * n, 0.0)
+    let hann = Vec.with_capacity<f64>(n)
+    let denom = max_u64(n - 1u64, 1u64).to_f64()
+    for i in 0..n {
+        hann.push(0.5 * (1.0 - (TAU_F64 * i.to_f64() / denom).cos()))
+    }
+    // Subtract tile mean and apply 2D Hann window
+    let mean = 0.0
+    for v in tile { mean = mean + v }
+    mean = mean / max_u64(n * n, 1u64).to_f64()
+    for y in 0..n {
+        let wy = hann[y]
+        let row = y * n
+        for x in 0..n {
+            re[row + x] = (tile[row + x] - mean) * wy * hann[x]
+        }
+    }
+    // Row FFTs
+    for y in 0..n {
+        let lo = y * n
+        let hi = lo + n
+        fft_1d(mut re[lo..hi], mut im[lo..hi])
+    }
+    // Column FFTs
+    let col_r = Vec.filled<f64>(n, 0.0)
+    let col_i = Vec.filled<f64>(n, 0.0)
+    for x in 0..n {
+        for y in 0..n {
+            col_r[y] = re[y * n + x]
+            col_i[y] = im[y * n + x]
+        }
+        fft_1d(mut col_r, mut col_i)
+        for y in 0..n {
+            re[y * n + x] = col_r[y]
+            im[y * n + x] = col_i[y]
+        }
+    }
+    // FFTshift power spectrum (DC at (n/2, n/2))
+    let half = n / 2u64
+    let power = Vec.filled<f64>(n * n, 0.0)
+    for y in 0..n {
+        let sy = (y + half) % n
+        for x in 0..n {
+            let sx = (x + half) % n
+            let idx = y * n + x
+            power[sy * n + sx] = re[idx] * re[idx] + im[idx] * im[idx]
+        }
+    }
+    power
+}
+
+test "pure-blood 2D FFT detects periodic cosine screen" {
+    let n: u64 = 32u64
+    let tile = Vec.filled<f64>(n * n, 0.0)
+    for y in 0..n {
+        for x in 0..n {
+            tile[y * n + x] = (TAU_F64 * 4.0 * x.to_f64() / n.to_f64()).cos()
+        }
+    }
+    let p = fft2_hann_power(tile, n)
+    // Peak should be at (16 + 4, 16) = (20, 16)
+    let peak = p[16u64 * n + 20u64]
+    let bg = p[16u64 * n + 24u64]
+    assert peak > bg * 50.0
+}

@@ -1,0 +1,231 @@
+namespace papel_studio
+
+// ============================================================================
+// Papel Studio CLI Entrypoint (Interactive Native Window & Headless Snapshot)
+// ============================================================================
+
+priv struct LaunchConfig {
+    runs_dir: Option<str>
+    initial_run: Option<str>
+    initial_preset: Option<str>
+    initial_stacks: Vec<str>
+    initial_loupe: bool
+    screenshot: Option<str>
+    width: f32
+    height: f32
+    scale: f32
+    dark_mode: bool
+}
+
+priv fn default_launch_config() -> LaunchConfig {
+    LaunchConfig {
+        runs_dir: .None,
+        initial_run: .None,
+        initial_preset: .None,
+        initial_stacks: [],
+        initial_loupe: false,
+        screenshot: .None,
+        width: 1360.0f32,
+        height: 860.0f32,
+        scale: 2.0f32,
+        dark_mode: true,
+    }
+}
+
+priv fn println_out(s: str) needs { std.sys.Stdio } {
+    let bytes = std.bytes.of_str("$s\n")
+    try { std.sys.Stdio.write_out(bytes)? } catch { _ => () }
+}
+
+priv fn eprintln_err(s: str) needs { std.sys.Stdio } {
+    let bytes = std.bytes.of_str("$s\n")
+    try { std.sys.Stdio.write_err_bytes(bytes)? } catch { _ => () }
+}
+
+priv fn parse_args(args: [str]) -> Option<LaunchConfig> needs { std.sys.Stdio } {
+    let cfg = default_launch_config()
+    let i: u64 = 0u64
+    while i < args.len() {
+        let a = args[i]
+        if a == "-h" || a == "--help" {
+            print_help()
+            return .None
+        } else if a == "--runs-dir" && i + 1u64 < args.len() {
+            cfg.runs_dir = .Some(args[i + 1u64].clone())
+            i += 2u64
+        } else if a == "--run" && i + 1u64 < args.len() {
+            cfg.initial_run = .Some(args[i + 1u64].clone())
+            i += 2u64
+        } else if a == "--preset" && i + 1u64 < args.len() {
+            cfg.initial_preset = .Some(args[i + 1u64].clone())
+            i += 2u64
+        } else if a == "--stack" && i + 1u64 < args.len() {
+            cfg.initial_stacks.push(args[i + 1u64].clone())
+            i += 2u64
+        } else if a == "--loupe" {
+            cfg.initial_loupe = true
+            i += 1u64
+        } else if a == "--screenshot" && i + 1u64 < args.len() {
+            cfg.screenshot = .Some(args[i + 1u64].clone())
+            i += 2u64
+        } else if a == "--width" && i + 1u64 < args.len() {
+            if try { Option<f64>.Some(std.num.parse_f64(args[i + 1u64])?) } catch { _ => Option<f64>.None } is .Some(v) {
+                if v.is_finite() && v >= 640.0 { cfg.width = v.to_f32() }
+            }
+            i += 2u64
+        } else if a == "--height" && i + 1u64 < args.len() {
+            if try { Option<f64>.Some(std.num.parse_f64(args[i + 1u64])?) } catch { _ => Option<f64>.None } is .Some(v) {
+                if v.is_finite() && v >= 480.0 { cfg.height = v.to_f32() }
+            }
+            i += 2u64
+        } else if a == "--scale" && i + 1u64 < args.len() {
+            if try { Option<f64>.Some(std.num.parse_f64(args[i + 1u64])?) } catch { _ => Option<f64>.None } is .Some(v) {
+                if v.is_finite() && v > 0.0 { cfg.scale = v.to_f32() }
+            }
+            i += 2u64
+        } else if a == "--theme" && i + 1u64 < args.len() {
+            let t = papel.ascii_lower(args[i + 1u64])
+            if t == "light" { cfg.dark_mode = false }
+            else { cfg.dark_mode = true }
+            i += 2u64
+        } else {
+            eprintln_err("papel-studio: unrecognized argument '$a' (use --help)")
+            return .None
+        }
+    }
+    .Some(cfg)
+}
+
+priv fn print_help() needs { std.sys.Stdio } {
+    println_out("Papel Studio — Live Physical Print Workbench (Blood native UI)")
+    println_out("")
+    println_out("Usage: papel-studio [OPTIONS]")
+    println_out("  --runs-dir <DIR>       Managed runs directory override")
+    println_out("  --run <ID|PREFIX>      Select a specific run on launch")
+    println_out("  --preset <NAME>        Override initial print preset")
+    println_out("  --stack <PASS[:VAL]>   Enable composable stack pass (xerox, deboss, thermal, roller)")
+    println_out("  --loupe                Start in 1:1 pixel loupe mode")
+    println_out("  --screenshot <OUT.png> Render headless offscreen snapshot to PNG and exit")
+    println_out("  --width <PT>           Window width in points (default: 1360)")
+    println_out("  --height <PT>          Window height in points (default: 860)")
+    println_out("  --scale <FACTOR>       Headless backing scale 1.0 or 2.0 (default: 2.0)")
+    println_out("  --theme <dark|light>   UI theme (default: dark)")
+}
+
+priv fn run_headless_screenshot(cfg: LaunchConfig, out_path: str, mut s: StudioState) -> i32 needs { std.sys.Stdio, ui.WindowHost } {
+    let scale = if cfg.scale <= 1.25f32 { ui.BackingScale.Scale1x } else { ui.BackingScale.Retina2x }
+    let theme = if s.dark_mode { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light }
+    let sh = ui.Window.open(cfg.width, cfg.height, "Papel Studio", theme, ui.SurfaceMode.Headless { scale })
+    if !sh.is_open() {
+        eprintln_err("papel-studio: failed to open headless GPU surface")
+        return 2i32
+    }
+    defer sh.close()
+
+    s.sync_gpu_images(mut sh)
+
+    let scene = ui.Scene.new<Msg>(cfg.width, cfg.height)
+    let kind1 = scene.step_host_with(s, mut sh, |st: StudioState, mut v: ui.View<Msg>| { draw(st, mut v) })
+    let _ = sh.present_offscreen(mut scene, kind1, false)
+    // Second pass ensures host-measured text runs settle completely
+    let kind2 = scene.step_host_with(s, mut sh, |st: StudioState, mut v: ui.View<Msg>| { draw(st, mut v) })
+    let _ = sh.present_offscreen(mut scene, kind2, false)
+
+    if sh.screenshot(out_path) {
+        println_out("Saved studio screenshot to $out_path")
+        0i32
+    } else {
+        eprintln_err("papel-studio: failed to write screenshot to '$out_path'")
+        1i32
+    }
+}
+
+priv fn run_interactive(cfg: LaunchConfig, move state: StudioState) -> i32 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.tasks.Tasks, ui.WindowHost } {
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer r.close()
+    let s = move state
+    let opened = false
+    let clean = true
+    defer { if !clean { r.abort_turn() } }
+
+    while !r.should_exit() {
+        clean = false
+        r.sh.clear()
+        let theme = if s.dark_mode { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light }
+        let spec = ui.app.WindowSpec {
+            kind: .Standard {
+                initial_size: ui.app.Size { w: cfg.width, h: cfg.height },
+                min: .Some(ui.app.Size { w: 960.0f32, h: 640.0f32 }),
+            },
+            theme,
+        }
+        r.sh.window_with(ui.app.MAIN, "Papel Studio", spec)
+        r.sh.every("poll_runs", std.time.millis(1200i64), .PollRuns)
+        r.reconcile_windows()
+        if !opened {
+            if !r.is_open(ui.app.MAIN) { clean = true; return 2i32 }
+            opened = true
+        }
+        let pump = r.begin_pre_shell()
+        loop {
+            match move pump {
+                .Done => {
+                    if r.is_post_route() { break }
+                    if r.check_quit_after_step() { clean = true; return 0i32 }
+                    let qp = r.maybe_queue_quit()
+                    if !(qp is .Done) {
+                        pump = move qp
+                        continue
+                    }
+                    r.reconcile_wakes()
+                    r.begin_post_route()
+                    pump = r.poll_and_begin_route()
+                }
+                .Draw { slot } => {
+                    let leased = r.take_slot(slot)
+                    if move leased is .Some(lw) {
+                        defer r.restore_slot(slot, move lw)
+                        s.sync_gpu_images(mut lw.sh)
+                        draw(s, mut lw.session.scene.draft)
+                    }
+                    pump = r.after_draw()
+                }
+                .On { slot, msg } => {
+                    let sink = r.begin_on_any(slot)
+                    s.handle_msg(msg)
+                    pump = r.end_on_any(slot, move sink)
+                }
+                .ShellChange { .. } => {
+                    pump = .Done
+                }
+            }
+        }
+        clean = true
+    }
+    0i32
+}
+
+priv fn run_studio_main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, ui.WindowHost } {
+    let args = std.os.args()
+    let .Some(cfg) = parse_args(args) else { return 0u8 }
+    let store_root = papel.resolve_runs_dir(cfg.runs_dir)
+
+    let state = StudioState.new_for_launch(
+        store_root,
+        cfg.initial_run,
+        cfg.initial_preset,
+        cfg.initial_stacks,
+        cfg.initial_loupe,
+        cfg.dark_mode,
+    )
+    match cfg.screenshot {
+        .Some(out_path) => run_headless_screenshot(cfg, out_path, mut state).to_u8()
+        .None => run_interactive(cfg, move state).to_u8()
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost } {
+        run_studio_main()
+    }
+}

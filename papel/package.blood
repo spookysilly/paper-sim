@@ -1,0 +1,10 @@
+Package {
+    name: "papel"
+    version: "0.1.0"
+    entry: "papel.main"
+    deps: [
+        Dep { name: "image", source: .Blood }
+        Dep { name: "yaml", source: .Blood }
+        Dep { name: "zip", source: .Blood }
+    ]
+}

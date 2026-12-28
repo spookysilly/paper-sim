@@ -1,0 +1,247 @@
+namespace papel
+
+pub struct XeroxGenResult {
+    pub toner: GrayImg
+    pub net_angle_deg: f32
+    pub net_dx: f32
+    pub net_dy: f32
+}
+
+/// Multi-generation xerographic degradation loop (optical blur, skew/shift, midtone crush,
+/// edge fringe boost / solid hollowing, compounding platen dust, corona-wire streaks, lid border shadow).
+@overflow(wrap)
+pub fn run_xerox_generations(
+    init_toner: GrayImg,
+    generations: u64,
+    contrast: f32,
+    gamma: f32,
+    threshold: f32,
+    midtone_breakup: f32,
+    toner_mottle: f32,
+    speckle: f32,
+    streaks: f32,
+    border_shadow: f32,
+    skew_per_gen_deg: f32,
+    ppmm: f32,
+    seed: i64,
+) -> XeroxGenResult needs { std.tasks.Tasks } {
+    let w = init_toner.w
+    let h = init_toner.h
+    let n = w * h
+    let gens = clamp_u64(generations, 1u64, 6u64)
+    let rng = rng_for(seed, "xerox")
+    let toner = init_toner.clone()
+    let net_angle = 0.0f32
+    let net_dx = 0.0f32
+    let net_dy = 0.0f32
+    let area_mpx = (w * h).to_f64() / 1000000.0
+
+    for g in 0..gens {
+        // 1. Optical blur + alternating-sign affine skew/shift
+        let bl = gaussian_filter_gray(toner, max_f32(0.045f32 * ppmm, 0.45f32), .Nearest)
+        let sign = if (g & 1u64) == 0u64 { 1.0f32 } else { -1.0f32 }
+        let ang = sign * skew_per_gen_deg * rng.range_f32(0.55f32, 1.05f32)
+        let dx = rng.range_f32(-0.25f32, 0.25f32) * ppmm
+        let dy = rng.range_f32(-0.25f32, 0.25f32) * ppmm
+        net_angle = net_angle + ang
+        net_dx = net_dx + dx
+        net_dy = net_dy + dy
+        toner = affine_skew_shift_gray(bl, ang, dx, dy, 0.28f32 * border_shadow)
+
+        // 2. Gamma + midtone grain breakup + logistic S-curve contrast
+        let g1 = smooth_noise(h, w, max_f32(0.55f32, 0.06f32 * ppmm), 1.0f32, 1.0f32, mut rng)
+        let g2 = smooth_noise(h, w, max_f32(1.8f32, 0.22f32 * ppmm), 1.0f32, 1.0f32, mut rng)
+        let slope = max_f32(contrast * 1.45f32, 1.0f32) * 2.15f32
+        let lo_s = 1.0f32 / (1.0f32 + (slope * threshold).exp())
+        let hi_s = 1.0f32 / (1.0f32 + (-slope * (1.0f32 - threshold)).exp())
+        let inv_span = 1.0f32 / max_f32(hi_s - lo_s, 1e-5f32)
+
+        for i in 0..n {
+            let t = clamp_f32(toner.data[i], 0.0f32, 1.0f32).pow(gamma)
+            let mid_w = (max_f32(4.0f32 * t * (1.0f32 - t), 0.0f32)).sqrt()
+            let grain = (0.65f32 * g1.data[i] + 0.35f32 * g2.data[i]) * midtone_breakup * 0.28f32 * mid_w
+            let x = clamp_f32(t + grain, 0.0f32, 1.0f32)
+            let sig = 1.0f32 / (1.0f32 + (-slope * (x - threshold)).exp())
+            toner.data[i] = clamp_f32((sig - lo_s) * inv_span, 0.0f32, 1.0f32)
+        }
+
+        // 3. Xerographic edge fringe boost & solid interior hollowing/mottle
+        let wide = fast_blur_gray(toner, max_f32(0.9f32 * ppmm, 1.8f32), .Nearest)
+        let mn: Option<GrayImg> = if toner_mottle > 1e-4f32 {
+            .Some(smooth_noise(h, w, max_f32(1.2f32 * ppmm, 1.5f32), 1.0f32, 1.0f32, mut rng))
+        } else {
+            .None
+        }
+        for i in 0..n {
+            let t = toner.data[i]
+            let wv = wide.data[i]
+            let edge_boost = 0.22f32 * (t - wv)
+            let hollow = if t > 0.70f32 && wv > 0.70f32 {
+                let mv = match mn { .Some(m) => m.data[i], .None => 0.0f32 }
+                -(0.10f32 + toner_mottle * (0.14f32 + 0.16f32 * mv)) * ((wv - 0.70f32) / 0.30f32)
+            } else {
+                0.0f32
+            }
+            toner.data[i] = clamp_f32(t + edge_boost + hollow, 0.0f32, 1.0f32)
+        }
+
+        // 4. Compounding Poisson platen dust
+        if speckle > 1e-4f32 {
+            let count = min_u64(rng.poisson(1650.0 * speckle.to_f64() * area_mpx / gens.to_f64()), 25000u64)
+            for _ in 0..count {
+                let cx = rng.range_f32(0.0f32, w.to_f32())
+                let cy = rng.range_f32(0.0f32, h.to_f32())
+                let rad = rng.range_f32(0.5f32, max_f32(0.18f32 * ppmm, 1.6f32))
+                let is_void = rng.next_f32() < 0.12f32
+                stamp_speck(mut toner, cx, cy, rad, if is_void { -0.75f32 } else { rng.range_f32(0.45f32, 0.95f32) })
+            }
+        }
+
+        // 5. Vertical corona-wire streaks
+        if streaks > 1e-4f32 {
+            let cnt = min_u64(rng.poisson(streaks.to_f64() * (w.to_f64() / 140.0) / gens.to_f64().sqrt()), 120u64)
+            for _ in 0..cnt {
+                let sx = rng.below(w)
+                let sw = rng.range_i64(1i64, max_i64((0.12f32 * ppmm).round().to_i64(), 2i64) + 1i64).to_u64()
+                let is_drop = rng.next_f32() < 0.25f32
+                let str_amp = rng.range_f32(0.12f32, 0.45f32) * streaks
+                let phase = rng.range_f32(0.0f32, TAU_F32)
+                let freq = TAU_F32 / max_f32(rng.range_f32(18.0f32, 65.0f32) * ppmm, 12.0f32)
+                for y in 0..h {
+                    let mod_y = clamp_f32(0.5f32 + 0.5f32 * (y.to_f32() * freq + phase).sin(), 0.0f32, 1.0f32)
+                    let delta = str_amp * mod_y
+                    let row = y * w
+                    for dx in 0..sw {
+                        if sx + dx < w {
+                            let idx = row + sx + dx
+                            if is_drop {
+                                toner.data[idx] = clamp_f32(toner.data[idx] * (1.0f32 - delta), 0.0f32, 1.0f32)
+                            } else {
+                                toner.data[idx] = clamp_f32(toner.data[idx] + delta * 0.55f32, 0.0f32, 1.0f32)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Post-loop irregular 4-edge copier-lid border shadow
+    if border_shadow > 1e-4f32 {
+        let bn = smooth_noise(h, w, max_f32(5.0f32 * ppmm, 2.0f32), 1.0f32, 1.0f32, mut rng)
+        let widths = [
+            rng.range_f32(3.6f32, 8.2f32) * ppmm,
+            rng.range_f32(1.6f32, 3.6f32) * ppmm,
+            rng.range_f32(3.6f32, 8.2f32) * ppmm,
+            rng.range_f32(1.6f32, 3.6f32) * ppmm,
+        ]
+        for y in 0..h {
+            let row = y * w
+            let dt = y.to_f32()
+            let db = (h - 1u64 - y).to_f32()
+            for x in 0..w {
+                let dl = x.to_f32()
+                let dr = (w - 1u64 - x).to_f32()
+                let jitter = bn.data[row + x] * 1.4f32 * ppmm
+                let s = max_f32(
+                    max_f32(1.0f32 - clamp_f32((dl + jitter) / max_f32(widths[0], 1.0f32), 0.0f32, 1.0f32),
+                            1.0f32 - clamp_f32((dr + jitter) / max_f32(widths[1], 1.0f32), 0.0f32, 1.0f32)),
+                    max_f32(1.0f32 - clamp_f32((dt + jitter) / max_f32(widths[2], 1.0f32), 0.0f32, 1.0f32),
+                            1.0f32 - clamp_f32((db + jitter) / max_f32(widths[3], 1.0f32), 0.0f32, 1.0f32))
+                )
+                if s > 1e-4f32 {
+                    let shadow = s * s * border_shadow * 0.92f32
+                    toner.data[row + x] = max_f32(toner.data[row + x], shadow)
+                }
+            }
+        }
+    }
+
+    XeroxGenResult { toner, net_angle_deg: net_angle, net_dx, net_dy }
+}
+
+priv fn stamp_speck(mut dst: GrayImg, cx: f32, cy: f32, rad: f32, val: f32) {
+    let wi = dst.w.to_i64()
+    let hi = dst.h.to_i64()
+    let x0 = clamp_i64((cx - rad - 1.0f32).floor().to_i64(), 0i64, wi - 1i64).to_u64()
+    let x1 = clamp_i64((cx + rad + 1.0f32).ceil().to_i64(), 0i64, wi - 1i64).to_u64()
+    let y0 = clamp_i64((cy - rad - 1.0f32).floor().to_i64(), 0i64, hi - 1i64).to_u64()
+    let y1 = clamp_i64((cy + rad + 1.0f32).ceil().to_i64(), 0i64, hi - 1i64).to_u64()
+    for y in y0..=y1 {
+        let dy = y.to_f32() + 0.5f32 - cy
+        let row = y * dst.w
+        for x in x0..=x1 {
+            let dx = x.to_f32() + 0.5f32 - cx
+            let d = (dx * dx + dy * dy).sqrt()
+            if d < rad + 0.5f32 {
+                let wgt = clamp_f32(rad + 0.5f32 - d, 0.0f32, 1.0f32)
+                let idx = row + x
+                if val >= 0.0f32 {
+                    dst.data[idx] = max_f32(dst.data[idx], val * wgt)
+                } else {
+                    dst.data[idx] = clamp_f32(dst.data[idx] * (1.0f32 + val * wgt), 0.0f32, 1.0f32)
+                }
+            }
+        }
+    }
+}
+
+@overflow(wrap)
+pub fn affine_skew_shift_gray(src: GrayImg, angle_deg: f32, dx: f32, dy: f32, oob: f32) -> GrayImg {
+    if angle_deg.abs() < 1e-4f32 && dx.abs() < 1e-4f32 && dy.abs() < 1e-4f32 {
+        return src.clone()
+    }
+    let w = src.w
+    let h = src.h
+    let rad = angle_deg * PI_F32 / 180.0f32
+    let cs = rad.cos()
+    let sn = rad.sin()
+    let cx = w.to_f32() * 0.5f32
+    let cy = h.to_f32() * 0.5f32
+    let out = GrayImg.zeros(w, h)
+    for y in 0..h {
+        let py = y.to_f32() - cy - dy
+        let row = y * w
+        for x in 0..w {
+            let px = x.to_f32() - cx - dx
+            let sx = cx + px * cs + py * sn
+            let sy = cy - px * sn + py * cs
+            out.data[row + x] = sample_bilinear_gray(src, sx, sy, .Constant(oob))
+        }
+    }
+    out
+}
+
+/// Dedicated multi-generation Xerox photocopier renderer.
+@overflow(wrap)
+pub fn render_xerox(
+    mut sheet_lin: RgbImg,
+    art: RgbImg,
+    p: PressParams,
+    ppmm: f32,
+    seed: i64,
+) needs { std.tasks.Tasks } {
+    let w = sheet_lin.w
+    let h = sheet_lin.h
+    let n = w * h
+    let xr = p.xerox
+    let init = GrayImg.zeros(w, h)
+    for i in 0..n {
+        let j = i * 3u64
+        init.data[i] = clamp_f32(1.0f32 - luminance_rgb(art.data[j], art.data[j + 1u64], art.data[j + 2u64]), 0.0f32, 1.0f32)
+    }
+    let res = run_xerox_generations(
+        init, xr.generations, xr.contrast, xr.gamma, xr.threshold, xr.midtone_breakup,
+        xr.toner_mottle, xr.speckle, xr.streaks, xr.border_shadow, xr.skew_per_gen_deg, ppmm, seed
+    )
+    let toner_lin = srgb_to_linear_rgb(xr.toner_color)
+    for i in 0..n {
+        let t = clamp_f32(res.toner.data[i], 0.0f32, 1.0f32)
+        if t <= 1e-5f32 { continue }
+        let j = i * 3u64
+        for c in 0..3u64 {
+            let px = sheet_lin.data[j + c]
+            sheet_lin.data[j + c] = px * (1.0f32 - t) + toner_lin[c] * (0.85f32 + 0.15f32 * px) * t
+        }
+    }
+}

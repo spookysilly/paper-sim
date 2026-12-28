@@ -1,6 +1,6 @@
 # papel
 
-A Rust CLI and desktop studio for simulating physical print — paper stock, ink plates, halftones, Risograph drums, letterpress debossing, Xerox photocopies, thermal dithering, and scanner optics.
+A [Blood](https://github.com/anomalyco/blood) CLI and native desktop studio for simulating physical print — paper stock, ink plates, halftones, Risograph drums, letterpress debossing, Xerox photocopies, thermal dithering, and scanner optics.
 
 <p>
   <img src="examples/readme/cmyk-comic.jpg" width="24%" alt="CMYK Comic 1964">
@@ -11,14 +11,21 @@ A Rust CLI and desktop studio for simulating physical print — paper stock, ink
 
 <img src="examples/readme/studio.jpg" width="100%" alt="Papel Studio">
 
-## Install
+## Build & Run
+
+Requires the [Blood](https://github.com/anomalyco/blood) toolchain (`0.0.24+`):
 
 ```sh
-cargo install --path rust
-papel fonts fetch
+BLOOD_CPU=native blood build papel.main --release --opt 3 --lto thin -o target/papel
+./target/papel fonts fetch
 ```
 
-Or run without installing: `cargo build --release --manifest-path rust/Cargo.toml` (binary at `./rust/target/release/papel`).
+Run tests across the workspace:
+
+```sh
+blood check
+blood test
+```
 
 ## Usage
 
@@ -86,12 +93,11 @@ papel runs clean --keep 30
 
 ## Studio UI
 
-`papel-studio` is a native desktop gallery and live slider playground built with [Rune](https://github.com/anomalyco/rune). It watches the runs store live, lets you drag process sliders and toggle stacked passes at ~60–90 ms per update, inspect 1:1 halftone dots with a loupe, and copy the exact `papel` CLI command.
-
-Requires Rust `1.99.1` (`studio/rust-toolchain.toml`):
+`papel-studio` is a native desktop gallery and live slider playground built with Blood's `pkg/ui` (`ui`, `ui.app`, `ui.desktop`). It watches the runs store live, lets you drag process sliders and toggle stacked passes interactively, inspect 1:1 halftone dots with a loupe, capture headless PNG snapshots (`--screenshot`), and copy the exact `papel` CLI command.
 
 ```sh
-cargo +1.99.1 run --release --manifest-path studio/Cargo.toml
+BLOOD_CPU=native blood build papel_studio.main --release --opt 3 --lto thin -o target/papel-studio
+./target/papel-studio
 ```
 
 ## Presets & Recipes

@@ -1,0 +1,389 @@
+namespace papel
+
+/// Split a coverage plate into crisp line/type strokes and large flat tint regions.
+pub fn split_tints(cov: GrayImg, ppmm: f32) -> (GrayImg, GrayImg) {
+    let w = cov.w
+    let h = cov.h
+    let n = w * h
+    let mid = Vec.filled<u8>(n, 0u8)
+    let has_mid = false
+    for i in 0..n {
+        let v = cov.data[i]
+        if v > 0.03f32 && v < 0.95f32 {
+            mid[i] = 1u8
+            has_mid = true
+        }
+    }
+    if !has_mid {
+        return (cov.clone(), GrayImg.zeros(w, h))
+    }
+    let rad = max_u64((0.12f32 * ppmm).round().to_u64(), 1u64)
+    let opened = binary_dilation(binary_erosion(mid, w, h, rad), w, h, rad)
+    let tmask = binary_dilation(opened, w, h, 1u64)
+    let line = GrayImg.zeros(w, h)
+    let tint = GrayImg.zeros(w, h)
+    for i in 0..n {
+        if tmask[i] != 0u8 {
+            tint.data[i] = cov.data[i]
+        } else {
+            line.data[i] = cov.data[i]
+        }
+    }
+    (line, tint)
+}
+
+/// Interior distance-based film/solid density ramp for thick solids vs thin strokes.
+pub fn solid_density_map(edt: GrayImg, ppmm: f32, film_density: f32, solid_density: f32) -> GrayImg {
+    let n = edt.w * edt.h
+    let out = GrayImg.filled(edt.w, edt.h, film_density)
+    if (solid_density - film_density).abs() < 1e-4f32 { return out }
+    let lo = 0.25f32 * ppmm
+    let hi = 0.60f32 * ppmm
+    for i in 0..n {
+        let t = smoothstep_f32(lo, hi, edt.data[i])
+        out.data[i] = lerp_f32(film_density, solid_density, t)
+    }
+    out
+}
+
+pub fn solid_interior_weight(edt: GrayImg, ppmm: f32) -> GrayImg {
+    let n = edt.w * edt.h
+    let out = GrayImg.zeros(edt.w, edt.h)
+    let lo = 0.15f32 * ppmm
+    let hi = 0.45f32 * ppmm
+    for i in 0..n {
+        out.data[i] = smoothstep_f32(lo, hi, edt.data[i])
+    }
+    out
+}
+
+pub fn apply_solid_mottle(
+    mut dens: GrayImg,
+    solid_wt: GrayImg,
+    mottle: f32,
+    mottle_mm: f32,
+    ppmm: f32,
+    mut rng: Prng,
+) needs { std.tasks.Tasks } {
+    if mottle <= 1e-4f32 { return }
+    let n1 = smooth_noise(dens.h, dens.w, max_f32(0.08f32 * ppmm, 0.5f32), 1.0f32, 1.0f32, mut rng)
+    let n2 = smooth_noise(dens.h, dens.w, max_f32(mottle_mm * ppmm, 1.5f32), 1.0f32, 1.0f32, mut rng)
+    for i in 0..dens.data.len() {
+        let sw = solid_wt.data[i]
+        if sw > 1e-4f32 {
+            let m = 1.0f32 + mottle * sw * (0.55f32 * n1.data[i] + 0.45f32 * n2.data[i])
+            dens.data[i] = dens.data[i] * clamp_f32(m, 0.25f32, 1.85f32)
+        }
+    }
+}
+
+pub fn apply_pinholes(
+    mut cov: GrayImg,
+    solid_wt: GrayImg,
+    pinholes_per_cm2: f32,
+    clustering: f32,
+    ppmm: f32,
+    mut rng: Prng,
+) needs { std.tasks.Tasks } {
+    if pinholes_per_cm2 <= 1e-4f32 { return }
+    let w = cov.w
+    let h = cov.h
+    let n = w * h
+    let solid_px: u64 = 0u64
+    for v in solid_wt.data {
+        if v > 0.3f32 { solid_px = solid_px + 1u64 }
+    }
+    if solid_px == 0u64 { return }
+    let solid_cm2 = solid_px.to_f64() / (ppmm.to_f64() * ppmm.to_f64() * 100.0)
+    let count = min_u64(rng.poisson(pinholes_per_cm2.to_f64() * solid_cm2), 40000u64)
+    if count == 0u64 { return }
+
+    let holes = GrayImg.zeros(w, h)
+    let rad = max_f32(0.035f32 * ppmm, 0.55f32)
+    let last_x = w.to_f32() * 0.5f32
+    let last_y = h.to_f32() * 0.5f32
+    let tries = count * 4u64
+    let placed: u64 = 0u64
+    for _ in 0..tries {
+        if placed >= count { break }
+        let (cx, cy) = if placed > 0u64 && rng.next_f32() < clustering {
+            let sp = rng.range_f32(0.4f32, 2.0f32) * ppmm
+            (clamp_f32(last_x + rng.normal_f32() * sp, 0.0f32, w.to_f32() - 1.0f32),
+             clamp_f32(last_y + rng.normal_f32() * sp, 0.0f32, h.to_f32() - 1.0f32))
+        } else {
+            (rng.range_f32(0.0f32, w.to_f32() - 1.0f32), rng.range_f32(0.0f32, h.to_f32() - 1.0f32))
+        }
+        let ix = cx.to_u64()
+        let iy = cy.to_u64()
+        if solid_wt.data[iy * w + ix] > 0.35f32 {
+            last_x = cx
+            last_y = cy
+            placed = placed + 1u64
+            let r = rad * rng.range_f32(0.6f32, 1.8f32)
+            draw_ellipse_fill(mut holes, cx, cy, r, r, rng.range_f32(0.45f32, 0.95f32))
+        }
+    }
+    if placed > 0u64 {
+        let bh = gaussian_filter_gray(holes, max_f32(0.025f32 * ppmm, 0.35f32), .Reflect)
+        for i in 0..n {
+            cov.data[i] = clamp_f32(cov.data[i] * (1.0f32 - bh.data[i] * solid_wt.data[i]), 0.0f32, 1.0f32)
+        }
+    }
+}
+
+/// Stage 3: Physical type, solid line, and relief ink transfer.
+@overflow(wrap)
+pub fn ink_line(
+    cov: GrayImg,
+    p: TypeParams,
+    spread_um: f32,
+    ppmm: f32,
+    seed: i64,
+    ink_name: str,
+) -> (GrayImg, GrayImg) needs { std.tasks.Tasks } {
+    let w = cov.w
+    let h = cov.h
+    let n = w * h
+    if !cov.any_nonzero() {
+        return (GrayImg.zeros(w, h), GrayImg.filled(w, h, 1.0f32))
+    }
+    let rng = rng_for(seed, "type:$ink_name")
+    let cur = cov.clone()
+    let um2px = ppmm * 1e-3f32
+
+    // 1. Counter fill-in
+    if p.fill_in > 1e-4f32 {
+        let bin = Vec.filled<u8>(n, 0u8)
+        for i in 0..n { if cur.data[i] > 0.45f32 { bin[i] = 1u8 } }
+        let filled = binary_fill_holes(bin, w, h)
+        let holes = Vec.filled<u8>(n, 0u8)
+        for i in 0..n { if filled[i] != 0u8 && bin[i] == 0u8 { holes[i] = 1u8 } }
+        let (hlabels, hcnt) = connected_components(holes, w, h, false)
+        if hcnt > 0u32 {
+            let hboxes = component_bboxes(hlabels, hcnt, w, h)
+            let max_area = ((0.7f32 * ppmm) * (0.7f32 * ppmm)).to_u64()
+            for bi in 0..hboxes.len() {
+                let bx = hboxes[bi]
+                if bx.area <= max_area && rng.next_f32() < p.fill_in {
+                    let target = (bi + 1u64).to_u32()
+                    let fill_val = rng.range_f32(0.45f32, 0.85f32)
+                    for y in bx.y0..bx.y1 {
+                        let row = y * w
+                        for x in bx.x0..bx.x1 {
+                            if hlabels[row + x] == target {
+                                cur.data[row + x] = max_f32(cur.data[row + x], fill_val)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Baseline wobble
+    if p.baseline_wobble_um > 1e-3f32 {
+        let amp = p.baseline_wobble_um * um2px
+        let wn = smooth_noise(h, w, 1.0f32, max_f32(1.2f32 * ppmm, 1.5f32), max_f32(4.0f32 * ppmm, 2.0f32), mut rng)
+        let warped = GrayImg.zeros(w, h)
+        for y in 0..h {
+            let row = y * w
+            for x in 0..w {
+                let dy = amp * wn.data[row + x]
+                warped.data[row + x] = sample_bilinear_gray(cur, x.to_f32(), y.to_f32() - dy, .Constant(0.0f32))
+            }
+        }
+        cur = warped
+    }
+
+    // 3. Multi-scale impression field
+    let need_imp = p.impression_um > 1e-4f32 || p.impression_ink > 1e-4f32 || p.breaks > 1e-4f32
+    let z_imp: Option<GrayImg> = if need_imp {
+        let n_page = smooth_noise(h, w, max_f32(20.0f32 * ppmm, 3.0f32), 1.0f32, 1.0f32, mut rng)
+        let n_line = smooth_noise(h, w, max_f32(0.5f32 * ppmm, 0.8f32), 1.0f32, 24.0f32, mut rng)
+        let n_word = smooth_noise(h, w, max_f32(0.18f32 * ppmm, 0.6f32), 1.0f32, 4.0f32, mut rng)
+        let z = GrayImg.zeros(w, h)
+        for i in 0..n {
+            z.data[i] = 0.35f32 * n_page.data[i] + 0.40f32 * n_line.data[i] + 0.25f32 * n_word.data[i]
+        }
+        .Some(z)
+    } else {
+        .None
+    }
+
+    // 4. Spread + bleed + weight + impression + wander + edge roughness level-set
+    let base_shift = (spread_um + p.bleed_um + p.weight_um) * um2px
+    let rough_px = p.edge_roughness_um * um2px
+    let imp_px = p.impression_um * um2px
+    let wander_px = p.wander_um * um2px
+    let sb = clamp_f32(max_f32(0.55f32, max_f32(0.6f32 * base_shift.abs(), max_f32(0.35f32 * rough_px, 0.5f32 * imp_px))), 0.55f32, 3.0f32)
+
+    let rough_n: Option<GrayImg> = if rough_px > 1e-3f32 {
+        .Some(smooth_noise(h, w, max_f32(0.045f32 * ppmm, 0.6f32), 1.0f32, 1.0f32, mut rng))
+    } else {
+        .None
+    }
+    let wander_n: Option<GrayImg> = if wander_px > 1e-3f32 {
+        .Some(smooth_noise(h, w, max_f32(0.6f32 * ppmm, 1.5f32), 1.0f32, 1.0f32, mut rng))
+    } else {
+        .None
+    }
+
+    let blurred = gaussian_filter_gray(cur, sb, .Constant(0.0f32))
+    let (gy, gx) = gradient_gray(blurred)
+    let out_data = Vec.filled<f32>(n, 0.0f32)
+    let bv_s: [f32] = blurred.data.view_of()
+    let gx_s: [f32] = gx.data.view_of()
+    let gy_s: [f32] = gy.data.view_of()
+    let min_grad = 0.2f32 / sb
+    let inv_sb = -1.0f32 / sb
+    let fast_solid = base_shift >= 0.0f32 && rough_px < 1.5f32
+    let tchunk = max_u64(8192u64, (n / 16u64) + 1u64)
+    std.tasks.par_for_chunks_mut(mut out_data, tchunk) { ci, mut chunk =>
+        let base = ci * tchunk
+        for k in 0..chunk.len() {
+            let i = base + k
+            let bv = bv_s[i]
+            if bv <= 1e-5f32 { continue }
+            if bv >= 0.9999f32 && fast_solid {
+                chunk[k] = 1.0f32
+                continue
+            }
+            let sh = base_shift
+            if z_imp is .Some(z) { sh = sh + imp_px * z.data[i] }
+            if rough_n is .Some(rn) {
+                let rv = rn.data[i]
+                sh = sh + rough_px * (rv.abs() - 0.25f32 * max_f32(-rv, 0.0f32))
+            }
+            if wander_n is .Some(wn) { sh = sh + wander_px * wn.data[i] }
+            let thr = ndtr((sh * inv_sb).to_f64()).to_f32()
+            let gxv = gx_s[i]
+            let gyv = gy_s[i]
+            let grad = max_f32((gxv * gxv + gyv * gyv).sqrt(), min_grad)
+            chunk[k] = clamp_f32((bv - thr) / grad + 0.5f32, 0.0f32, 1.0f32)
+        }
+    }
+    let out = GrayImg { w, h, data: out_data }
+
+    // 5. Stroke breaks & edge damage with skeleton preservation
+    let pre_mask = Vec.filled<u8>(n, 0u8)
+    for i in 0..n { if out.data[i] > 0.5f32 { pre_mask[i] = 1u8 } }
+    let edt = distance_transform_edt(pre_mask, w, h)
+
+    if p.breaks > 1e-4f32 {
+        let bn = smooth_noise(h, w, max_f32(0.18f32 * ppmm, 0.8f32), 1.0f32, 1.0f32, mut rng)
+        for i in 0..n {
+            if out.data[i] > 0.05f32 && edt.data[i] < 0.16f32 * ppmm {
+                let zv = match z_imp { .Some(z) => z.data[i], .None => 0.0f32 }
+                let score = bn.data[i] - 0.45f32 * zv
+                if score > 2.2f32 - 1.2f32 * p.breaks {
+                    out.data[i] = out.data[i] * 0.25f32
+                }
+            }
+        }
+    }
+
+    if p.edge_variation > 1e-4f32 {
+        let soft = gaussian_filter_gray(out, max_f32(0.035f32 * ppmm, 0.45f32), .Reflect)
+        let evn = smooth_noise(h, w, max_f32(3.5f32 * ppmm, 2.0f32), 1.0f32, 1.0f32, mut rng)
+        for i in 0..n {
+            let t = clamp_f32(p.edge_variation * (0.4f32 + 0.35f32 * evn.data[i]), 0.0f32, 0.85f32)
+            out.data[i] = lerp_f32(out.data[i], soft.data[i], t)
+        }
+    }
+
+    // 6. Solid interior density, mottle, pinholes, impression ink, inking variation, squash halo
+    let dens = solid_density_map(edt, ppmm, p.film_density, p.solid_density)
+    let solid_wt = solid_interior_weight(edt, ppmm)
+    if p.solid_mottle > 1e-4f32 {
+        apply_solid_mottle(mut dens, solid_wt, p.solid_mottle, 1.0f32, ppmm, mut rng)
+    }
+    if p.pinholes > 1e-4f32 {
+        apply_pinholes(mut out, solid_wt, p.pinholes, p.pinhole_clustering, ppmm, mut rng)
+    }
+    if p.impression_ink > 1e-4f32 {
+        if z_imp is .Some(z) {
+            for i in 0..n {
+                dens.data[i] = dens.data[i] * clamp_f32(1.0f32 + p.impression_ink * z.data[i], 0.25f32, 2.0f32)
+            }
+        }
+    }
+    if p.inking_variation > 1e-4f32 {
+        let iv1 = smooth_noise(h, w, max_f32(4.0f32 * ppmm, 1.5f32), 1.0f32, 1.0f32, mut rng)
+        let iv2 = smooth_noise(h, w, max_f32(0.08f32 * ppmm, 0.5f32), 1.0f32, 1.0f32, mut rng)
+        let iv1v: [f32] = iv1.data.view_of()
+        let iv2v: [f32] = iv2.data.view_of()
+        let iv_amt = p.inking_variation
+        std.tasks.par_for_chunks_mut(mut dens.data, tchunk) { ci, mut chunk =>
+            let base = ci * tchunk
+            for k in 0..chunk.len() {
+                let i = base + k
+                let mult = clamp_f32(1.0f32 + iv_amt * (0.65f32 * iv1v[i] + 0.35f32 * iv2v[i]), 0.35f32, 1.85f32)
+                chunk[k] = chunk[k] * mult
+            }
+        }
+    }
+    if p.squash_halo > 1e-4f32 {
+        let sb_h = max_f32(0.08f32 * ppmm, 0.5f32)
+        let bl = gaussian_filter_gray(out, sb_h, .Constant(0.0f32))
+        let outv: [f32] = out.data.view_of()
+        let blv: [f32] = bl.data.view_of()
+        let sq = p.squash_halo
+        std.tasks.par_for_chunks_mut(mut dens.data, tchunk) { ci, mut chunk =>
+            let base = ci * tchunk
+            for k in 0..chunk.len() {
+                let i = base + k
+                let o = outv[i]
+                let rim = clamp_f32(o - blv[i], 0.0f32, 1.0f32)
+                chunk[k] = chunk[k] * (1.0f32 - 0.5f32 * sq * o + 2.5f32 * sq * rim)
+            }
+        }
+    }
+
+    // 7. Ghosting
+    if p.ghost > 1e-4f32 {
+        let d = p.ghost_mm * ppmm
+        let gb = gaussian_filter_gray(out, max_f32(0.04f32 * ppmm, 0.5f32), .Constant(0.0f32))
+        let gs = shift_gray_par(gb, d, 0.35f32 * d, .Constant(0.0f32))
+        for i in 0..n {
+            let gh = gs.data[i] * p.ghost
+            if gh > 1e-4f32 {
+                let o = out.data[i]
+                let tot = 1.0f32 - (1.0f32 - o) * (1.0f32 - gh)
+                if tot > 1e-4f32 {
+                    dens.data[i] = (o * dens.data[i] + gh * 0.7f32) / tot
+                }
+                out.data[i] = tot
+            }
+        }
+    }
+
+    for i in 0..n {
+        dens.data[i] = clamp_f32(dens.data[i], 0.05f32, 2.5f32)
+    }
+    (out, dens)
+}
+
+pub fn treat_tints(tint: GrayImg, p: TypeParams, ppmm: f32, seed: i64) -> GrayImg needs { std.tasks.Tasks } {
+    if !tint.any_nonzero() { return tint.clone() }
+    let rng = rng_for(seed, "tints")
+    let out = if p.tint_offset_um > 1e-3f32 {
+        let amp = p.tint_offset_um * ppmm * 1e-3f32
+        let ang = rng.range_f32(0.0f32, TAU_F32)
+        let r = amp * rng.range_f32(0.3f32, 1.0f32)
+        shift_gray(tint, ang.cos() * r, ang.sin() * r, .Constant(0.0f32))
+    } else {
+        tint.clone()
+    }
+    if p.tint_unevenness > 1e-4f32 {
+        let n1 = smooth_noise(out.h, out.w, max_f32(8.0f32 * ppmm, 2.0f32), 1.0f32, 1.0f32, mut rng)
+        let n2 = smooth_noise(out.h, out.w, max_f32(1.5f32 * ppmm, 1.0f32), 1.0f32, 1.0f32, mut rng)
+        for i in 0..out.data.len() {
+            let v = out.data[i]
+            if v > 1e-4f32 {
+                let m = 1.0f32 + p.tint_unevenness * (0.65f32 * n1.data[i] + 0.35f32 * n2.data[i])
+                out.data[i] = clamp_f32(v * m, 0.0f32, 1.0f32)
+            }
+        }
+    }
+    out
+}

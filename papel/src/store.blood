@@ -1,0 +1,455 @@
+namespace papel
+
+// ============================================================================
+// Managed Runs Store (`~/.local/share/papel/runs`, `index.jsonl`, bundles)
+// ============================================================================
+
+pub struct RunRecord {
+    pub run_id: str
+    pub created_at: str
+    pub created_epoch_s: i64
+    pub command: str
+    pub preset: str
+    pub input: Option<str>
+    pub session: Option<str>
+    pub tag: Option<str>
+    pub run_dir: str
+    pub image: str
+    pub json: Option<str>
+    pub loupes: Vec<str>
+    pub realism_score: Option<f64>
+    pub duration_ms: f64
+}
+
+pub struct AllocatedBundle {
+    pub run_id: str
+    pub created_at: str
+    pub created_epoch_s: i64
+    pub run_dir: str
+    pub image_path: str
+    pub json_path: str
+}
+
+pub struct CleanReport {
+    pub runs_dir: str
+    pub dry_run: bool
+    pub removed: Vec<str>
+    pub kept: u64
+    pub skipped: Vec<str>
+}
+
+pub fn resolve_runs_dir(override_dir: Option<str>) -> str needs { std.sys.Env } {
+    if override_dir is .Some(d) {
+        if !d.trim().is_empty() { return expand_tilde(d.trim()) }
+    }
+    if std.sys.Env.var("PAPEL_RUNS_DIR") is .Some(d) {
+        if !d.trim().is_empty() { return expand_tilde(d.trim()) }
+    }
+    if std.sys.Env.var("PAPER_SIM_RUNS_DIR") is .Some(d) {
+        if !d.trim().is_empty() { return expand_tilde(d.trim()) }
+    }
+    if std.sys.Env.var("XDG_DATA_HOME") is .Some(xdg) {
+        let t = xdg.trim()
+        if t.starts_with("/") || t == "~" || t.starts_with("~/") {
+            return std.path.join(expand_tilde(t), "papel/runs")
+        }
+    }
+    if std.sys.Env.var("HOME") is .Some(home) {
+        if !home.is_empty() {
+            return std.path.join(home, ".local/share/papel/runs")
+        }
+    }
+    ".papel/runs"
+}
+
+pub fn resolve_session(override_sess: Option<str>) -> Option<str> needs { std.sys.Env } {
+    if override_sess is .Some(s) {
+        if !s.trim().is_empty() { return .Some(s.trim()) }
+    }
+    if std.sys.Env.var("PAPEL_SESSION") is .Some(s) {
+        if !s.trim().is_empty() { return .Some(s.trim()) }
+    }
+    if std.sys.Env.var("PAPER_SIM_SESSION") is .Some(s) {
+        if !s.trim().is_empty() { return .Some(s.trim()) }
+    }
+    .None
+}
+
+pub fn slugify(raw: str) -> str {
+    let low = ascii_lower(raw)
+    let b: [u8] = low
+    let out = std.bytes.Bytes.with_capacity(24u64)
+    let last_dash = true
+    for c in b {
+        if out.len() >= 24u64 { break }
+        if (c >= 97u8 && c <= 122u8) || (c >= 48u8 && c <= 57u8) {
+            out.push_byte(c)
+            last_dash = false
+        } else if !last_dash && out.len() < 23u64 {
+            out.push_byte(45u8)
+            last_dash = true
+        }
+    }
+    let s = try { out.to_str()? } catch { _ => "" }
+    while s.ends_with("-") && s.len() > 1u64 {
+        s = s[0..s.len() - 1u64].clone()
+    }
+    if s.is_empty() || s == "-" { "run" } else { s }
+}
+
+/// Howard Hinnant's civil-from-days algorithm converting Unix epoch seconds to UTC ISO-8601.
+pub fn format_utc_iso(epoch_s: i64, filename_safe: bool) -> str {
+    let secs = if epoch_s < 0i64 { 0i64 } else { epoch_s }
+    let days = secs / 86400i64
+    let rem = secs % 86400i64
+    let hh = rem / 3600i64
+    let mm = (rem % 3600i64) / 60i64
+    let ss = rem % 60i64
+
+    let z = days + 719468i64
+    let era = (if z >= 0i64 { z } else { z - 146096i64 }) / 146097i64
+    let doe = (z - era * 146097i64).to_u64()
+    let yoe = (doe - doe / 1460u64 + doe / 36524u64 - doe / 146096u64) / 365u64
+    let y = yoe.to_i64() + era * 400i64
+    let doy = doe - (365u64 * yoe + yoe / 4u64 - yoe / 100u64)
+    let mp = (5u64 * doy + 2u64) / 153u64
+    let d = doy - (153u64 * mp + 2u64) / 5u64 + 1u64
+    let m = if mp < 10u64 { mp + 3u64 } else { mp - 9u64 }
+    let year = if m <= 2u64 { y + 1i64 } else { y }
+
+    let sep = if filename_safe { "-" } else { ":" }
+    "${pad4(year)}-${pad2(m.to_i64())}-${pad2(d.to_i64())}T${pad2(hh)}$sep${pad2(mm)}$sep${pad2(ss)}Z"
+}
+
+priv fn pad2(v: i64) -> str {
+    if v < 10i64 { "0$v" } else { "$v" }
+}
+
+priv fn pad4(v: i64) -> str {
+    if v < 10i64 { "000$v" }
+    else if v < 100i64 { "00$v" }
+    else if v < 1000i64 { "0$v" }
+    else { "$v" }
+}
+
+priv fn random_hex8(nonce: u64) -> str needs { std.sys.Clock } {
+    let t = std.sys.Clock.wall().ns.to_u64() ^ std.perf.now_ns() ^ (nonce * 0x9e3779b97f4a7c15u64)
+    let (_, h) = splitmix64_step(t)
+    let out = std.bytes.Bytes.with_capacity(8u64)
+    push_hex_byte(mut out, (h >> 24u64) & 0xffu64)
+    push_hex_byte(mut out, (h >> 16u64) & 0xffu64)
+    push_hex_byte(mut out, (h >> 8u64) & 0xffu64)
+    push_hex_byte(mut out, h & 0xffu64)
+    try { out.to_str()? } catch { _ => "00000000" }
+}
+
+pub fn allocate_bundle(
+    runs_dir: str,
+    preset: str,
+    target: str,
+    image_filename: str,
+) -> AllocatedBundle needs { std.sys.Clock, std.sys.Fs } fails { PapelError } {
+    try { std.sys.Fs.make_dir_all(runs_dir)? } catch { e => fail err("mkdir '$runs_dir': $e") }
+    let epoch_s = std.sys.Clock.wall().ns / 1000000000i64
+    let created_at = format_utc_iso(epoch_s, false)
+    let ts_file = format_utc_iso(epoch_s, true)
+    let pslug = slugify(preset)
+    let tslug = slugify(target)
+
+    for attempt in 0..64u64 {
+        let rid = random_hex8(attempt + 1u64)
+        let dir_name = "${ts_file}_${rid}_${pslug}_${tslug}"
+        let run_dir = std.path.join(runs_dir, dir_name)
+        let created = try {
+            std.sys.Fs.create_dir_mode(run_dir, 493u32)? // 0o755
+            true
+        } catch {
+            _ => false
+        }
+        if created {
+            let abs_dir = try { std.sys.Fs.resolve(run_dir)? } catch { _ => run_dir.clone() }
+            return AllocatedBundle {
+                run_id: rid,
+                created_at,
+                created_epoch_s: epoch_s,
+                run_dir: abs_dir.clone(),
+                image_path: std.path.join(abs_dir, image_filename),
+                json_path: std.path.join(abs_dir, "result.json"),
+            }
+        }
+    }
+    fail err("failed to allocate unique run bundle directory in '$runs_dir'")
+}
+
+pub fn RunRecord.to_dyn(r: RunRecord) -> DynVal {
+    let m = DynVal.empty_map()
+    m.map_insert("run_id", .Str(r.run_id.clone()))
+    m.map_insert("created_at", .Str(r.created_at.clone()))
+    m.map_insert("created_epoch_s", .Int(r.created_epoch_s))
+    m.map_insert("command", .Str(r.command.clone()))
+    m.map_insert("preset", .Str(r.preset.clone()))
+    m.map_insert("input", match r.input { .Some(s) => .Str(s.clone()), .None => .Null })
+    m.map_insert("session", match r.session { .Some(s) => .Str(s.clone()), .None => .Null })
+    m.map_insert("tag", match r.tag { .Some(s) => .Str(s.clone()), .None => .Null })
+    m.map_insert("run_dir", .Str(r.run_dir.clone()))
+    m.map_insert("image", .Str(r.image.clone()))
+    m.map_insert("json", match r.json { .Some(s) => .Str(s.clone()), .None => .Null })
+    let lp: Vec<DynVal> = []
+    for l in r.loupes { lp.push(.Str(l.clone())) }
+    m.map_insert("loupes", .Seq(lp))
+    m.map_insert("realism_score", match r.realism_score { .Some(s) => .Float(s), .None => .Null })
+    m.map_insert("duration_ms", .Float(r.duration_ms))
+    m
+}
+
+pub fn run_record_from_dyn(d: DynVal) -> Option<RunRecord> {
+    let rid = d.get_str_or("run_id", "")
+    if rid.is_empty() { return .None }
+    let input: Option<str> = match d.get_view("input") { .Some(v) => if !v.is_null() { v.as_str_owned() } else { .None }, .None => .None }
+    let session: Option<str> = match d.get_view("session") { .Some(v) => if !v.is_null() { v.as_str_owned() } else { .None }, .None => .None }
+    let tag: Option<str> = match d.get_view("tag") { .Some(v) => if !v.is_null() { v.as_str_owned() } else { .None }, .None => .None }
+    let json: Option<str> = match d.get_view("json") { .Some(v) => if !v.is_null() { v.as_str_owned() } else { .None }, .None => .None }
+    let realism: Option<f64> = match d.get_view("realism_score") { .Some(v) => if !v.is_null() { v.as_f64() } else { .None }, .None => .None }
+    let loupes = match d.get_view("loupes") { .Some(v) => v.as_vec_str(), .None => [] }
+    .Some(RunRecord {
+        run_id: rid,
+        created_at: d.get_str_or("created_at", ""),
+        created_epoch_s: d.get_i64_or("created_epoch_s", 0i64),
+        command: d.get_str_or("command", "render"),
+        preset: d.get_str_or("preset", ""),
+        input,
+        session,
+        tag,
+        run_dir: d.get_str_or("run_dir", ""),
+        image: d.get_str_or("image", ""),
+        json,
+        loupes,
+        realism_score: realism,
+        duration_ms: d.get_f64_or("duration_ms", 0.0),
+    })
+}
+
+pub fn index_path(runs_dir: str) -> str {
+    std.path.join(runs_dir, "index.jsonl")
+}
+
+pub fn append_index(runs_dir: str, rec: RunRecord) needs { std.sys.Fs } fails { PapelError } {
+    try { std.sys.Fs.make_dir_all(runs_dir)? } catch { e => fail err("mkdir '$runs_dir': $e") }
+    let path = index_path(runs_dir)
+    let existing = if try { std.sys.Fs.exists(path)? } catch { _ => false } {
+        read_text_file(path)?
+    } else {
+        ""
+    }
+    let line = rec.to_dyn().to_json(false)
+    let out = std.bytes.Bytes.with_capacity(existing.len() + line.len() + 2u64)
+    out.push_str(existing)
+    if !existing.is_empty() && !existing.ends_with("\n") { out.push_byte(10u8) }
+    out.push_str(line)
+    out.push_byte(10u8)
+    let text = try { out.to_str()? } catch { _ => line }
+    write_text_file(path, text)?
+}
+
+pub fn read_index(runs_dir: str) -> Vec<RunRecord> needs { std.sys.Fs } {
+    let path = index_path(runs_dir)
+    if !(try { std.sys.Fs.exists(path)? } catch { _ => false }) { return [] }
+    let text = try { read_text_file(path)? } catch { _ => return [] }
+    let indexed: Vec<(RunRecord, u64)> = []
+    let line_no: u64 = 0u64
+    for line in text.lines() {
+        line_no = line_no + 1u64
+        let t = line.trim()
+        if t.is_empty() { continue }
+        let parsed: Option<DynVal> = try { Option.Some(parse_json_val(t)?) } catch { _ => Option.None }
+        if parsed is .Some(dv) {
+            if run_record_from_dyn(dv) is .Some(rec) {
+                indexed.push((rec, line_no))
+            }
+        }
+    }
+    // Newest first: created_epoch_s desc, then line_no desc
+    indexed.sort_by { (a: (RunRecord, u64), b: (RunRecord, u64)) -> std.Ordering =>
+        if a.0.created_epoch_s > b.0.created_epoch_s { std.Ordering.Less }
+        else if a.0.created_epoch_s < b.0.created_epoch_s { std.Ordering.Greater }
+        else if a.1 > b.1 { std.Ordering.Less }
+        else if a.1 < b.1 { std.Ordering.Greater }
+        else { std.Ordering.Equal }
+    }
+    let out = Vec.with_capacity<RunRecord>(indexed.len())
+    for item in move indexed { out.push(item.0) }
+    out
+}
+
+pub fn filter_runs(
+    runs: [RunRecord],
+    preset: Option<str>,
+    session: Option<str>,
+    tag: Option<str>,
+) -> Vec<RunRecord> {
+    let out: Vec<RunRecord> = []
+    for r in runs {
+        if preset is .Some(p) {
+            if r.preset != p { continue }
+        }
+        if session is .Some(s) {
+            match r.session {
+                .Some(rs) => if rs != s { continue }
+                .None => continue
+            }
+        }
+        if tag is .Some(t) {
+            match r.tag {
+                .Some(rt) => if rt != t { continue }
+                .None => continue
+            }
+        }
+        out.push(r.clone())
+    }
+    out
+}
+
+pub fn resolve_run(runs: [RunRecord], query: str) -> RunRecord fails { PapelError } {
+    let q = ascii_lower(query.trim())
+    if q == "latest" || q == "last" {
+        if !runs.is_empty() { return runs[0].clone() }
+        fail err("no runs in store")
+    }
+    // 1. Exact case-insensitive run_id
+    for r in runs {
+        if ascii_lower(r.run_id) == q { return r.clone() }
+    }
+    // 2. Exact bundle dir basename
+    for r in runs {
+        let base = file_stem(r.run_dir)
+        if ascii_lower(base) == q { return r.clone() }
+    }
+    // 3. Unique prefix match
+    let hits: Vec<RunRecord> = []
+    for r in runs {
+        if ascii_lower(r.run_id).starts_with(q) { hits.push(r.clone()) }
+    }
+    if hits.len() == 1u64 { return hits[0].clone() }
+    if hits.len() > 1u64 { fail err("ambiguous run prefix '$query' (${hits.len()} matches)") }
+    fail err("run '$query' not found")
+}
+
+pub fn discover_loupes(run_dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let entries = try { std.sys.Fs.list(run_dir)? } catch { _ => return out }
+    for e in entries {
+        if e.name.starts_with("loupe_") && (e.name.ends_with(".jpg") || e.name.ends_with(".png")) {
+            out.push(std.path.join(run_dir, e.name))
+        }
+    }
+    out.sort()
+    out
+}
+
+pub fn clean_runs(
+    runs_dir: str,
+    keep: Option<u64>,
+    older_than_days: Option<f64>,
+    session: Option<str>,
+    dry_run: bool,
+) -> CleanReport needs { std.sys.Clock, std.sys.Fs } fails { PapelError } {
+    if keep.is_none() && older_than_days.is_none() {
+        fail err("`runs clean` requires at least one of --keep or --older-than-days")
+    }
+    let all = read_index(runs_dir)
+    let now_s = std.sys.Clock.wall().ns / 1000000000i64
+    let cutoff_opt: Option<i64> = match older_than_days {
+        .Some(d) => .Some(now_s - (d * 86400.0).round().to_i64())
+        .None => .None
+    }
+
+    let root_canon = try { std.sys.Fs.resolve(runs_dir)? } catch { _ => runs_dir.clone() }
+    let removed_ids = Set.new<str>()
+    let removed_list: Vec<str> = []
+    let skipped: Vec<str> = []
+    let scoped_idx: u64 = 0u64
+
+    for r in all {
+        let in_scope = match session {
+            .Some(s) => match r.session { .Some(rs) => rs == s, .None => false }
+            .None => true
+        }
+        if !in_scope { continue }
+        let beyond_keep = match keep { .Some(k) => scoped_idx >= k, .None => true }
+        let is_older = match cutoff_opt { .Some(c) => r.created_epoch_s < c, .None => true }
+        scoped_idx = scoped_idx + 1u64
+        if !(beyond_keep && is_older) { continue }
+
+        // Path safety check: must be a direct child of runs_dir
+        let parent = try { std.path.parent(r.run_dir)? } catch { _ => "" }
+        let parent_canon = try { std.sys.Fs.resolve(parent)? } catch { _ => parent }
+        if parent_canon != root_canon || r.run_dir.contains("..") {
+            skipped.push(r.run_id.clone())
+            continue
+        }
+        if !dry_run {
+            try { std.sys.Fs.remove_tree(r.run_dir)? } catch { _ => () }
+        }
+        let _ = removed_ids.insert(r.run_id.clone())
+        removed_list.push(r.run_id.clone())
+    }
+
+    let kept_cnt = all.len() - removed_list.len()
+    if !dry_run && !removed_list.is_empty() {
+        // Rewrite compacted index oldest-first
+        let survivors: Vec<RunRecord> = []
+        for r in all {
+            if !removed_ids.contains(r.run_id) { survivors.push(r.clone()) }
+        }
+        let out = std.bytes.Bytes.new()
+        let i = survivors.len()
+        while i > 0u64 {
+            i = i - 1u64
+            out.push_str(survivors[i].to_dyn().to_json(false))
+            out.push_byte(10u8)
+        }
+        let text = try { out.to_str()? } catch { _ => "" }
+        write_text_file(index_path(runs_dir), text)?
+    }
+
+    CleanReport {
+        runs_dir: runs_dir.clone(),
+        dry_run,
+        removed: removed_list,
+        kept: kept_cnt,
+        skipped,
+    }
+}
+
+test "store allocate, index roundtrip, resolve, and clean" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("papel-store-test-")?
+        let rdir = tmp.path().clone()
+        defer { let _ = try { std.r#test.TempDir.close(move tmp)?; () } catch { _ => () } }
+        let b = allocate_bundle(rdir, "riso-pink-blue", "poster", "render.jpg")?
+        let rec = RunRecord {
+            run_id: b.run_id.clone(),
+            created_at: b.created_at.clone(),
+            created_epoch_s: b.created_epoch_s,
+            command: "render",
+            preset: "riso-pink-blue",
+            input: .Some("poster.png"),
+            session: .Some("s1"),
+            tag: .Some("v1"),
+            run_dir: b.run_dir.clone(),
+            image: b.image_path.clone(),
+            json: .Some(b.json_path.clone()),
+            loupes: [],
+            realism_score: .None,
+            duration_ms: 42.0,
+        }
+        append_index(rdir, rec)?
+        let list = read_index(rdir)
+        assert list.len() == 1u64
+        let found = resolve_run(list, b.run_id[0..4].clone())?
+        assert found.run_id == b.run_id
+        let rep = clean_runs(rdir, .Some(0u64), .None, .Some("s1"), false)?
+        assert rep.removed.len() == 1u64
+        assert read_index(rdir).is_empty()
+    }
+}

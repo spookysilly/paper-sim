@@ -1,0 +1,392 @@
+namespace papel
+
+/// Identify crisp black linework/text to route directly onto an unscreened K keyline plate.
+pub fn compute_keyline_weights(art: RgbImg, ppmm: f32) -> GrayImg {
+    let w = art.w
+    let h = art.h
+    let n = w * h
+    let lum = rgb_to_luminance(art)
+    let chroma = GrayImg.zeros(w, h)
+    for i in 0..n {
+        let j = i * 3u64
+        let r = art.data[j]
+        let g = art.data[j + 1u64]
+        let b = art.data[j + 2u64]
+        chroma.data[i] = max_f32(r, max_f32(g, b)) - min_f32(r, min_f32(g, b))
+    }
+    let max3 = max_filter_gray(lum, 3u64)
+    let min5 = min_filter_gray(lum, 5u64)
+    let max5 = max_filter_gray(lum, 5u64)
+    let cmin5 = min_filter_gray(chroma, 5u64)
+    let cmax5 = max_filter_gray(chroma, 5u64)
+
+    // 1. Flood-fill smooth continuous-tone shadows so photo ramps stay screened
+    let smooth_shadow = Vec.filled<u8>(n, 0u8)
+    let q: Vec<u64> = []
+    for i in 0..n {
+        let l = lum.data[i]
+        let c = chroma.data[i]
+        let lrange = max5.data[i] - min5.data[i]
+        let crange = cmax5.data[i] - cmin5.data[i]
+        if l >= 0.16f32 && l <= 0.65f32 && c < 0.08f32 && lrange < 0.12f32 && crange < 0.08f32 {
+            smooth_shadow[i] = 1u8
+            q.push(i)
+        }
+    }
+    let qi: u64 = 0u64
+    while qi < q.len() {
+        let cur = q[qi]
+        qi = qi + 1u64
+        let cx = cur % w
+        let cy = cur / w
+        let nbs: [Option<u64>; 4] = [
+            if cx > 0u64 { .Some(cur - 1u64) } else { .None },
+            if cx + 1u64 < w { .Some(cur + 1u64) } else { .None },
+            if cy > 0u64 { .Some(cur - w) } else { .None },
+            if cy + 1u64 < h { .Some(cur + w) } else { .None },
+        ]
+        for nb_opt in nbs {
+            if nb_opt is .Some(nb) {
+                if smooth_shadow[nb] == 0u8 && lum.data[nb] < 0.20f32 && chroma.data[nb] < 0.08f32 && (max5.data[nb] - min5.data[nb]) < 0.14f32 {
+                    smooth_shadow[nb] = 1u8
+                    q.push(nb)
+                }
+            }
+        }
+    }
+
+    // 2. Seed dark core & sharp neutral AA edges
+    let dark_core = Vec.filled<u8>(n, 0u8)
+    let dist = Vec.filled<u16>(n, 65535u16)
+    let bfs: Vec<u64> = []
+    for i in 0..n {
+        let l = lum.data[i]
+        let c = chroma.data[i]
+        if l < 0.15f32 && c < 0.06f32 && smooth_shadow[i] == 0u8 {
+            dark_core[i] = 1u8
+        }
+        let drop3 = max3.data[i] - l
+        if smooth_shadow[i] == 0u8 && c < 0.09f32 && l < 0.72f32 && drop3 > 0.015f32 {
+            dist[i] = 0u16
+            bfs.push(i)
+        }
+    }
+
+    // 3. Bounded geodesic BFS inward through dark_core (~1.7 mm)
+    let max_d = clamp_u64((1.7f32 * ppmm).round().to_u64(), 10u64, 40u64).to_u16()
+    let bi: u64 = 0u64
+    while bi < bfs.len() {
+        let cur = bfs[bi]
+        bi = bi + 1u64
+        let d = dist[cur]
+        if d >= max_d { continue }
+        let cx = cur % w
+        let cy = cur / w
+        let nbs: [Option<u64>; 4] = [
+            if cx > 0u64 { .Some(cur - 1u64) } else { .None },
+            if cx + 1u64 < w { .Some(cur + 1u64) } else { .None },
+            if cy > 0u64 { .Some(cur - w) } else { .None },
+            if cy + 1u64 < h { .Some(cur + w) } else { .None },
+        ]
+        for nb_opt in nbs {
+            if nb_opt is .Some(nb) {
+                if dark_core[nb] != 0u8 && dist[nb] == 65535u16 {
+                    dist[nb] = d + 1u16
+                    bfs.push(nb)
+                }
+            }
+        }
+    }
+
+    // 4. Route weights rolled off by chroma
+    let weights = GrayImg.zeros(w, h)
+    for i in 0..n {
+        let in_line = dist[i] <= max_d || (dark_core[i] != 0u8 && lum.data[i] < 0.11f32 && (cmax5.data[i] - cmin5.data[i]) < 0.04f32)
+        if in_line {
+            let cw = 1.0f32 - smoothstep_f32(0.05f32, 0.11f32, chroma.data[i])
+            weights.data[i] = cw
+        }
+    }
+    weights
+}
+
+/// Separate RGB artwork into (C, M, Y, K, optional K_keyline) using parallel Murray-Davies LUT + Ben-Day + keyline routing.
+@overflow(wrap)
+pub fn separate_cmyk_plates(
+    art: RgbImg,
+    ink_c: [f32; 3],
+    ink_m: [f32; 3],
+    ink_y: [f32; 3],
+    ink_k: [f32; 3],
+    dens_c: f32,
+    dens_m: f32,
+    dens_y: f32,
+    dens_k: f32,
+    ucr: f32,
+    black_start: f32,
+    ben_day: bool,
+    keep_black_line: bool,
+    ppmm: f32,
+) -> (GrayImg, GrayImg, GrayImg, GrayImg, Option<GrayImg>) needs { std.tasks.Tasks } {
+    let w = art.w
+    let h = art.h
+    let n = w * h
+    let lut = CmykLut.build_par(17u64, ink_c, ink_m, ink_y, ink_k, dens_c, dens_m, dens_y, dens_k, ucr, black_start, 1.15f32, 35u64)
+
+    // Parallel LUT sampling into packed 4-channel buffer, then split
+    let packed = Vec.filled<f32>(n * 4u64, 0.0f32)
+    let art_v: [f32] = art.data.view_of()
+    let pchunk = max_u64(4096u64, (n / 16u64) + 1u64)
+    std.tasks.par_for_chunks_mut(mut packed, pchunk * 4u64) { ci, mut chunk =>
+        let base_px = ci * pchunk
+        let np = chunk.len() / 4u64
+        for k in 0..np {
+            let j = (base_px + k) * 3u64
+            let cmyk = lut.sample(art_v[j], art_v[j + 1u64], art_v[j + 2u64])
+            let o = k * 4u64
+            chunk[o] = cmyk[0]
+            chunk[o + 1u64] = cmyk[1]
+            chunk[o + 2u64] = cmyk[2]
+            chunk[o + 3u64] = cmyk[3]
+        }
+    }
+
+    if ben_day {
+        let lum = rgb_to_luminance(art)
+        let (gy, gx) = gradient_gray(lum)
+        let gxv: [f32] = gx.data.view_of()
+        let gyv: [f32] = gy.data.view_of()
+        std.tasks.par_for_chunks_mut(mut packed, pchunk * 4u64) { ci, mut chunk =>
+            let base_px = ci * pchunk
+            let np = chunk.len() / 4u64
+            for k in 0..np {
+                let i = base_px + k
+                let g = gxv[i].abs() + gyv[i].abs()
+                let fw = 1.0f32 - smoothstep_f32(0.02f32, 0.11f32, g)
+                let blend = 0.36f32 * fw
+                if blend > 1e-4f32 {
+                    let o = k * 4u64
+                    chunk[o] = lerp_f32(chunk[o], (chunk[o] * 4.0f32).round() * 0.25f32, blend)
+                    chunk[o + 1u64] = lerp_f32(chunk[o + 1u64], (chunk[o + 1u64] * 4.0f32).round() * 0.25f32, blend)
+                    chunk[o + 2u64] = lerp_f32(chunk[o + 2u64], (chunk[o + 2u64] * 4.0f32).round() * 0.25f32, blend)
+                }
+            }
+        }
+    }
+
+    let k_line: Option<GrayImg> = if keep_black_line {
+        let kw = compute_keyline_weights(art, ppmm)
+        let kl_data = Vec.filled<f32>(n, 0.0f32)
+        let kwv: [f32] = kw.data.view_of()
+        std.tasks.par_for_chunks_mut(mut kl_data, pchunk) { ci, mut chunk =>
+            let base_px = ci * pchunk
+            for k in 0..chunk.len() {
+                let route = kwv[base_px + k]
+                if route > 1e-4f32 {
+                    let j = (base_px + k) * 3u64
+                    let l = luminance_rgb(art_v[j], art_v[j + 1u64], art_v[j + 2u64])
+                    chunk[k] = clamp_f32((1.0f32 - l) / 0.96f32, 0.0f32, 1.0f32) * route
+                }
+            }
+        }
+        std.tasks.par_for_chunks_mut(mut packed, pchunk * 4u64) { ci, mut chunk =>
+            let base_px = ci * pchunk
+            let np = chunk.len() / 4u64
+            for k in 0..np {
+                let route = kwv[base_px + k]
+                if route > 1e-4f32 {
+                    let keep = 1.0f32 - route
+                    let o = k * 4u64
+                    chunk[o] = chunk[o] * keep
+                    chunk[o + 1u64] = chunk[o + 1u64] * keep
+                    chunk[o + 2u64] = chunk[o + 2u64] * keep
+                    chunk[o + 3u64] = chunk[o + 3u64] * keep
+                }
+            }
+        }
+        .Some(GrayImg { w, h, data: kl_data })
+    } else {
+        .None
+    }
+
+    let pc = GrayImg.zeros(w, h)
+    let pm = GrayImg.zeros(w, h)
+    let py = GrayImg.zeros(w, h)
+    let pk = GrayImg.zeros(w, h)
+    let pkd: [f32] = packed.view_of()
+    for i in 0..n {
+        let o = i * 4u64
+        pc.data[i] = pkd[o]
+        pm.data[i] = pkd[o + 1u64]
+        py.data[i] = pkd[o + 2u64]
+        pk.data[i] = pkd[o + 3u64]
+    }
+    (pc, pm, py, pk, k_line)
+}
+
+/// Dedicated CMYK offset & Ben-Day print process renderer.
+@overflow(wrap)
+pub fn render_cmyk(
+    mut sheet_lin: RgbImg,
+    art: RgbImg,
+    p: PressParams,
+    ppmm: f32,
+    dpi: f32,
+    seed: i64,
+) needs { std.tasks.Tasks } {
+    let w = sheet_lin.w
+    let h = sheet_lin.h
+    let n = w * h
+    let cm = p.cmyk
+    let pr = p.press
+    let rng = rng_for(seed, "cmyk")
+
+    let ic = pr.ink_colors.get("C") ?? [0.0f32, 0.58f32, 0.84f32]
+    let im = pr.ink_colors.get("M") ?? [0.84f32, 0.13f32, 0.45f32]
+    let iy = pr.ink_colors.get("Y") ?? [0.98f32, 0.86f32, 0.10f32]
+    let ik = pr.ink_colors.get("K") ?? [0.10f32, 0.095f32, 0.09f32]
+    let dc = pr.ink_density.get("C") ?? 1.0f32
+    let dm = pr.ink_density.get("M") ?? 1.0f32
+    let dy = pr.ink_density.get("Y") ?? 1.0f32
+    let dk = pr.ink_density.get("K") ?? 1.0f32
+
+    let (pc, pm, py, pk, k_line) = separate_cmyk_plates(
+        art, ic, im, iy, ik, dc, dm, dy, dk, cm.ucr, cm.black_start, cm.ben_day, cm.keep_black_line, ppmm
+    )
+
+    let names = ["Y", "M", "C", "K"]
+    let raw_plates: Vec<GrayImg> = [py, pm, pc, pk]
+    let colors: Vec<[f32; 3]> = [iy, im, ic, ik]
+    let densities: Vec<f32> = [dy, dm, dc, dk]
+    let wet_ink = GrayImg.zeros(w, h)
+    let um2px = ppmm * 1e-3f32
+
+    let pchunk = max_u64(4096u64, (n / 16u64) + 1u64)
+    for idx in 0..4u64 {
+        let name = names[idx]
+        let ang = pr.angles.get(name) ?? 45.0f32
+        let gained = raw_plates[idx].clone()
+        let dg = pr.dot_gain
+        let gc = pr.gain_compensation
+        std.tasks.par_for_chunks_mut(mut gained.data, pchunk) { _, mut chunk =>
+            for k in 0..chunk.len() {
+                let c0 = compensate_gain(chunk[k], dg, gc)
+                chunk[k] = dot_gain_curve(c0, dg)
+            }
+        }
+        let scr = screen_plate(
+            gained, pr.screening, pr.lpi, ang, pr.dot_shape, dpi, ppmm,
+            pr.fm_dot_um, pr.dot_roughness_um, pr.min_dot, pr.shadow_plug,
+            pr.dot_noise, pr.grid_drift, pr.scan_alias, seed, name
+        )
+        if pr.dot_blur_um > 1e-2f32 {
+            scr = gaussian_filter_gray(scr, pr.dot_blur_um * um2px, .Nearest)
+        }
+        if name == "K" {
+            if k_line is .Some(kl) {
+                let treated_kl = treat_keyline(kl, pr.ink_spread_um, ppmm, mut rng)
+                let klv: [f32] = treated_kl.data.view_of()
+                std.tasks.par_for_chunks_mut(mut scr.data, pchunk) { ci, mut chunk =>
+                    let base = ci * pchunk
+                    for k in 0..chunk.len() {
+                        chunk[k] = 1.0f32 - (1.0f32 - klv[base + k]) * (1.0f32 - chunk[k])
+                    }
+                }
+            }
+        }
+        let mis = pr.misregistration_um.get(name) ?? [0.0f32, 0.0f32]
+        let jx = if name != "K" && cm.plate_jitter_um > 1e-3f32 { rng.range_f32(-cm.plate_jitter_um, cm.plate_jitter_um) } else { 0.0f32 }
+        let jy = if name != "K" && cm.plate_jitter_um > 1e-3f32 { rng.range_f32(-cm.plate_jitter_um, cm.plate_jitter_um) } else { 0.0f32 }
+        let shifted = shift_gray_par(scr, (mis[0] + jx) * um2px, (mis[1] + jy) * um2px, .Nearest)
+        if pr.slur_um > 1e-2f32 {
+            shifted = apply_slur(shifted, pr.slur_um, pr.slur_angle_deg, ppmm)
+        }
+
+        let dv: Option<GrayImg> = if pr.density_variation > 1e-4f32 {
+            .Some(smooth_noise(h, w, max_f32(pr.density_variation_mm * ppmm, 2.0f32), 1.0f32, 1.0f32, mut rng))
+        } else {
+            .None
+        }
+        let ig: Option<GrayImg> = if pr.ink_grain > 1e-4f32 {
+            .Some(smooth_noise(h, w, max_f32(0.08f32 * ppmm, 0.5f32), 1.0f32, 1.0f32, mut rng))
+        } else {
+            .None
+        }
+        let lut = InkTransmittanceLut.from_srgb(colors[idx])
+        let base_d = densities[idx]
+        let trap = clamp_f32(cm.trapping, 0.2f32, 1.0f32)
+        let itrap = 1.0f32 - trap
+        let dv_amt = pr.density_variation
+        let ig_amt = pr.ink_grain
+        let sh_v: [f32] = shifted.data.view_of()
+        let wet_v: [f32] = wet_ink.data.view_of()
+
+        std.tasks.par_for_chunks_mut(mut sheet_lin.data, pchunk * 3u64) { ci, mut chunk =>
+            let base_px = ci * pchunk
+            let np = chunk.len() / 3u64
+            for k in 0..np {
+                let i = base_px + k
+                let raw_c = clamp_f32(sh_v[i], 0.0f32, 1.0f32)
+                if raw_c <= 1e-5f32 { continue }
+                let eff_c = raw_c * (1.0f32 - itrap * clamp_f32(wet_v[i], 0.0f32, 1.0f32))
+                let d = base_d
+                if dv is .Some(dvn) { d = d * (1.0f32 + dv_amt * dvn.data[i]) }
+                if ig is .Some(ign) { d = d * clamp_f32(1.0f32 + ig_amt * ign.data[i], 0.35f32, 1.85f32) }
+                let t = lut.eval(clamp_f32(d, 0.05f32, 3.0f32))
+                let j = k * 3u64
+                chunk[j] = chunk[j] * (1.0f32 - eff_c * (1.0f32 - t[0]))
+                chunk[j + 1u64] = chunk[j + 1u64] * (1.0f32 - eff_c * (1.0f32 - t[1]))
+                chunk[j + 2u64] = chunk[j + 2u64] * (1.0f32 - eff_c * (1.0f32 - t[2]))
+            }
+        }
+        std.tasks.par_for_chunks_mut(mut wet_ink.data, pchunk) { ci, mut chunk =>
+            let base = ci * pchunk
+            for k in 0..chunk.len() {
+                let raw_c = clamp_f32(sh_v[base + k], 0.0f32, 1.0f32)
+                if raw_c > 1e-5f32 {
+                    let eff_c = raw_c * (1.0f32 - itrap * clamp_f32(chunk[k], 0.0f32, 1.0f32))
+                    chunk[k] = min_f32(chunk[k] + 0.85f32 * eff_c, 1.5f32)
+                }
+            }
+        }
+    }
+
+    // Coated paper ink sheen
+    if cm.sheen > 1e-4f32 {
+        let sn = smooth_noise(h, w, max_f32(9.0f32 * ppmm, 2.0f32), 1.0f32, 1.0f32, mut rng)
+        let inv_w = 1.0f32 / max_f32(w.to_f32(), 1.0f32)
+        let inv_h = 1.0f32 / max_f32(h.to_f32(), 1.0f32)
+        for y in 0..h {
+            let ny = y.to_f32() * inv_h
+            let row = y * w
+            for x in 0..w {
+                let nx = x.to_f32() * inv_w
+                let diag = 0.65f32 * nx + 0.35f32 * ny - 0.38f32
+                let band = (-(diag * diag) * 7.5f32).exp()
+                let idx = row + x
+                let add = cm.sheen * 0.06f32 * band * clamp_f32(wet_ink.data[idx], 0.0f32, 1.2f32) * (1.0f32 + 0.25f32 * sn.data[idx])
+                if add > 1e-5f32 {
+                    let j = idx * 3u64
+                    sheet_lin.data[j] = min_f32(sheet_lin.data[j] + add, 1.2f32)
+                    sheet_lin.data[j + 1u64] = min_f32(sheet_lin.data[j + 1u64] + add, 1.2f32)
+                    sheet_lin.data[j + 2u64] = min_f32(sheet_lin.data[j + 2u64] + add, 1.2f32)
+                }
+            }
+        }
+    }
+}
+
+priv fn treat_keyline(kl: GrayImg, spread_um: f32, ppmm: f32, mut rng: Prng) -> GrayImg needs { std.tasks.Tasks } {
+    if !kl.any_nonzero() { return kl.clone() }
+    let s = max_f32(spread_um * ppmm * 1e-3f32 * 0.6f32, 0.35f32)
+    let bl = gaussian_filter_gray(kl, s, .Constant(0.0f32))
+    let en = smooth_noise(kl.h, kl.w, max_f32(0.06f32 * ppmm, 0.55f32), 1.0f32, 1.0f32, mut rng)
+    let out = GrayImg.zeros(kl.w, kl.h)
+    for i in 0..kl.data.len() {
+        let v = bl.data[i]
+        if v > 1e-4f32 {
+            out.data[i] = smoothstep_f32(0.28f32, 0.62f32, v + 0.05f32 * en.data[i])
+        }
+    }
+    out
+}

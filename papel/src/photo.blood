@@ -1,0 +1,294 @@
+namespace papel
+
+/// Detect white background matte from border-connected bright pixels (for cutout photos).
+pub fn white_matte(img: RgbImg, white_thr: f32, light_thr: f32) -> GrayImg needs { std.tasks.Tasks } {
+    let w = img.w
+    let h = img.h
+    let n = w * h
+    let is_light = Vec.filled<u8>(n, 0u8)
+    for i in 0..n {
+        let j = i * 3u64
+        let mn = min_f32(img.data[j], min_f32(img.data[j + 1u64], img.data[j + 2u64]))
+        if mn >= light_thr { is_light[i] = 1u8 }
+    }
+    let (labels, count) = connected_components(is_light, w, h, false)
+    if count == 0u32 { return GrayImg.filled(w, h, 1.0f32) }
+    let touch = Vec.filled<u8>(count.to_u64() + 1u64, 0u8)
+    let white_cnt = Vec.filled<u64>(count.to_u64() + 1u64, 0u64)
+    let tot_cnt = Vec.filled<u64>(count.to_u64() + 1u64, 0u64)
+    for x in 0..w {
+        touch[labels[x].to_u64()] = 1u8
+        touch[labels[(h - 1u64) * w + x].to_u64()] = 1u8
+    }
+    for y in 0..h {
+        touch[labels[y * w].to_u64()] = 1u8
+        touch[labels[y * w + w - 1u64].to_u64()] = 1u8
+    }
+    for i in 0..n {
+        let l = labels[i].to_u64()
+        if l > 0u64 {
+            tot_cnt[l] = tot_cnt[l] + 1u64
+            let j = i * 3u64
+            let mn = min_f32(img.data[j], min_f32(img.data[j + 1u64], img.data[j + 2u64]))
+            if mn >= white_thr { white_cnt[l] = white_cnt[l] + 1u64 }
+        }
+    }
+    let bg_mask = Vec.filled<u8>(n, 0u8)
+    for i in 0..n {
+        let l = labels[i].to_u64()
+        if l > 0u64 && touch[l] != 0u8 && white_cnt[l] * 50u64 >= tot_cnt[l] {
+            bg_mask[i] = 1u8
+        }
+    }
+    let matte = GrayImg.filled(w, h, 1.0f32)
+    for i in 0..n {
+        if bg_mask[i] != 0u8 { matte.data[i] = 0.0f32 }
+    }
+    gaussian_filter_gray(matte, 0.7f32, .Nearest)
+}
+
+/// Apply period photographic treatment (softness, vignette, S-curve tone LUT, sepia, film grain).
+pub fn treat_photo(img: RgbImg, p: PhotoParams, ppmm: f32, seed: i64) -> RgbImg needs { std.tasks.Tasks } {
+    let w = img.w
+    let h = img.h
+    let n = w * h
+    let rng = rng_for(seed, "photo")
+    let out = if p.softness_mm > 1e-4f32 {
+        gaussian_filter_rgb(img, p.softness_mm * ppmm, .Reflect)
+    } else {
+        img.clone()
+    }
+
+    // Build 1024-entry tone curve LUT
+    let lut = Vec.with_capacity<f32>(1025u64)
+    let c = max_f32(p.contrast, 0.1f32)
+    let gam = max_f32(p.gamma, 0.1f32)
+    let roll = clamp_f32(p.highlight_rolloff, 0.0f32, 1.0f32)
+    let bf = clamp_f32(p.black_floor, 0.0f32, 0.45f32)
+    for i in 0..=1024u64 {
+        let x = i.to_f32() / 1024.0f32
+        // S-curve contrast
+        let xc = if (c - 1.0f32).abs() > 1e-4f32 {
+            let z = clamp_f32(2.0f32 * x - 1.0f32, -0.999f32, 0.999f32)
+            0.5f32 + 0.5f32 * (c * atanh_f32(z)).tanh()
+        } else {
+            x
+        }
+        let xg = clamp_f32(xc, 0.0f32, 1.0f32).pow(gam)
+        let xr = if roll > 1e-4f32 {
+            let hi_w = smoothstep_f32(0.6f32, 0.9f32, xg) * (1.0f32 - smoothstep_f32(0.9f32, 1.0f32, xg))
+            xg - roll * 0.12f32 * hi_w
+        } else {
+            xg
+        }
+        lut.push(clamp_f32(bf + (1.0f32 - bf) * xr, 0.0f32, 1.0f32))
+    }
+
+    // Radial vignette
+    let vig_on = p.vignette > 1e-4f32
+    let inv_w = 2.0f32 / max_f32(w.to_f32(), 1.0f32)
+    let inv_h = 2.0f32 / max_f32(h.to_f32(), 1.0f32)
+
+    // Film grain
+    let grain_img: Option<GrayImg> = if p.grain > 1e-4f32 {
+        let sg = max_f32(p.grain_um * 1e-3f32 * ppmm, 0.35f32)
+        .Some(smooth_noise(h, w, sg, 1.0f32, 1.0f32, mut rng))
+    } else {
+        .None
+    }
+
+    for y in 0..h {
+        let ny = y.to_f32() * inv_h - 1.0f32
+        let row = y * w
+        for x in 0..w {
+            let idx = row + x
+            let j = idx * 3u64
+            let r = eval_lut_1024(lut, out.data[j])
+            let g = eval_lut_1024(lut, out.data[j + 1u64])
+            let b = eval_lut_1024(lut, out.data[j + 2u64])
+
+            if vig_on {
+                let nx = x.to_f32() * inv_w - 1.0f32
+                let rad = (nx * nx + ny * ny).sqrt()
+                let vm = max_f32(1.0f32 - 0.6f32 * p.vignette * rad * rad * rad, 0.35f32)
+                r = r * vm
+                g = g * vm
+                b = b * vm
+            }
+
+            if p.sepia > 1e-4f32 {
+                let lum = luminance_rgb(r, g, b)
+                let sr = clamp_f32(lum * 1.08f32, 0.0f32, 1.0f32)
+                let sg2 = clamp_f32(lum * 0.94f32, 0.0f32, 1.0f32)
+                let sb = clamp_f32(lum * 0.74f32, 0.0f32, 1.0f32)
+                r = lerp_f32(r, sr, p.sepia)
+                g = lerp_f32(g, sg2, p.sepia)
+                b = lerp_f32(b, sb, p.sepia)
+            }
+
+            if grain_img is .Some(gn) {
+                let l = luminance_rgb(r, g, b)
+                let wt = 2.2f32 * (l * (1.0f32 - l) + 0.01f32).sqrt() * clamp_f32((1.0f32 - l) / 0.06f32, 0.0f32, 1.0f32)
+                let dg = gn.data[idx] * p.grain * wt
+                r = clamp_f32(r + dg, 0.0f32, 1.0f32)
+                g = clamp_f32(g + dg, 0.0f32, 1.0f32)
+                b = clamp_f32(b + dg, 0.0f32, 1.0f32)
+            }
+
+            out.data[j] = r
+            out.data[j + 1u64] = g
+            out.data[j + 2u64] = b
+        }
+    }
+    out
+}
+
+@inline
+priv fn eval_lut_1024(lut: [f32], x: f32) -> f32 {
+    let f = clamp_f32(x, 0.0f32, 1.0f32) * 1024.0f32
+    let i = f.floor().to_u64()
+    if i >= 1024u64 { return lut[1024] }
+    let t = f - i.to_f32()
+    lut[i] + (lut[i + 1u64] - lut[i]) * t
+}
+
+/// Stage 2: Treat and separate all `PhotoItem`s into continuous ink coverage plates.
+pub fn render_photos(
+    photos: [PhotoItem],
+    h: u64,
+    w: u64,
+    scale: f32,
+    ppmm: f32,
+    photo_p: PhotoParams,
+    press_p: PressStageParams,
+    seed: i64,
+) -> Map<str, GrayImg> needs { std.tasks.Tasks } {
+    let maps = Map.new<str, GrayImg>()
+    if photos.is_empty() { return maps }
+
+    let is_process = press_p.process == "process"
+    let cmyk_lut: Option<CmykLut> = if is_process {
+        let ic = press_p.ink_colors.get("C") ?? [0.0f32, 0.58f32, 0.84f32]
+        let im = press_p.ink_colors.get("M") ?? [0.84f32, 0.13f32, 0.45f32]
+        let iy = press_p.ink_colors.get("Y") ?? [0.98f32, 0.86f32, 0.10f32]
+        let ik = press_p.ink_colors.get("K") ?? [0.10f32, 0.095f32, 0.09f32]
+        let dc = press_p.ink_density.get("C") ?? 1.0f32
+        let dm = press_p.ink_density.get("M") ?? 1.0f32
+        let dy = press_p.ink_density.get("Y") ?? 1.0f32
+        let dk = press_p.ink_density.get("K") ?? 1.0f32
+        .Some(CmykLut.build_par(17u64, ic, im, iy, ik, dc, dm, dy, dk, 0.92f32, 0.35f32, 1.2f32, 35u64))
+    } else {
+        .None
+    }
+
+    let g_res = press_p.dot_gain * (1.0f32 - press_p.gain_compensation)
+
+    for pi in 0..photos.len() {
+        let item = photos[pi]
+        let bx = (item.box_px[0] * scale).round().to_i64()
+        let by = (item.box_px[1] * scale).round().to_i64()
+        let bw = max_u64((item.box_px[2] * scale).round().to_u64(), 1u64)
+        let bh = max_u64((item.box_px[3] * scale).round().to_u64(), 1u64)
+
+        let resized = resize_rgb_bilinear(item.image, bw, bh)
+        let treated = treat_photo(resized, photo_p, ppmm, seed + pi.to_i64() * 31i64)
+        let alpha_opt: Option<GrayImg> = match item.alpha {
+            .Some(a) => .Some(resize_cov(a, bw, bh))
+            .None => .None
+        }
+
+        // Apply residual dot gain in linear luminance space
+        if g_res.abs() > 1e-4f32 {
+            for idx in 0..(bw * bh) {
+                let j = idx * 3u64
+                let lr = srgb_to_linear_val(treated.data[j])
+                let lg = srgb_to_linear_val(treated.data[j + 1u64])
+                let lb = srgb_to_linear_val(treated.data[j + 2u64])
+                let y0 = luminance_rgb(lr, lg, lb)
+                let c0 = clamp_f32(1.0f32 - y0, 0.0f32, 1.0f32)
+                let c1 = clamp_f32(c0 + 4.0f32 * g_res * c0 * (1.0f32 - c0), 0.0f32, 1.0f32)
+                let y1 = 1.0f32 - c1
+                let ratio = if y0 > 1e-4f32 { y1 / y0 } else { 0.0f32 }
+                treated.data[j] = linear_to_srgb_val(clamp_f32(lr * ratio, 0.0f32, 1.0f32))
+                treated.data[j + 1u64] = linear_to_srgb_val(clamp_f32(lg * ratio, 0.0f32, 1.0f32))
+                treated.data[j + 2u64] = linear_to_srgb_val(clamp_f32(lb * ratio, 0.0f32, 1.0f32))
+            }
+        }
+
+        let explicit_ink = item.ink
+        if is_process && explicit_ink.is_none() {
+            if cmyk_lut is .Some(lut) {
+                ensure_plate(mut maps, "C", w, h)
+                ensure_plate(mut maps, "M", w, h)
+                ensure_plate(mut maps, "Y", w, h)
+                ensure_plate(mut maps, "K", w, h)
+                let pc = maps.get("C") ?? GrayImg.zeros(w, h)
+                let pm = maps.get("M") ?? GrayImg.zeros(w, h)
+                let py_pl = maps.get("Y") ?? GrayImg.zeros(w, h)
+                let pk = maps.get("K") ?? GrayImg.zeros(w, h)
+                for py in 0..bh {
+                    let dy = by + py.to_i64()
+                    if dy < 0i64 || dy >= h.to_i64() { continue }
+                    let drow = dy.to_u64() * w
+                    let srow = py * bw
+                    for px in 0..bw {
+                        let dx = bx + px.to_i64()
+                        if dx < 0i64 || dx >= w.to_i64() { continue }
+                        let a = match alpha_opt { .Some(am) => am.data[srow + px], .None => 1.0f32 }
+                        if a <= 1e-4f32 { continue }
+                        let j = (srow + px) * 3u64
+                        let cmyk = lut.sample(treated.data[j], treated.data[j + 1u64], treated.data[j + 2u64])
+                        let di = drow + dx.to_u64()
+                        pc.data[di] = max_f32(pc.data[di], cmyk[0] * a)
+                        pm.data[di] = max_f32(pm.data[di], cmyk[1] * a)
+                        py_pl.data[di] = max_f32(py_pl.data[di], cmyk[2] * a)
+                        pk.data[di] = max_f32(pk.data[di], cmyk[3] * a)
+                    }
+                }
+                maps.insert("C", move pc)
+                maps.insert("M", move pm)
+                maps.insert("Y", move py_pl)
+                maps.insert("K", move pk)
+            }
+        } else {
+            let ink_name = match explicit_ink {
+                .Some(n) => n.clone()
+                .None => "K"
+            }
+            let ink_rgb = press_p.ink_colors.get(ink_name) ?? [0.10f32, 0.095f32, 0.09f32]
+            let t_ink = ink_transmittance_rgb(ink_rgb)
+            let inv_denom = 1.0f32 / max_f32(1.0f32 - luminance_rgb(t_ink[0], t_ink[1], t_ink[2]), 0.1f32)
+            ensure_plate(mut maps, ink_name, w, h)
+            let plate = maps.get(ink_name) ?? GrayImg.zeros(w, h)
+            for py in 0..bh {
+                let dy = by + py.to_i64()
+                if dy < 0i64 || dy >= h.to_i64() { continue }
+                let drow = dy.to_u64() * w
+                let srow = py * bw
+                for px in 0..bw {
+                    let dx = bx + px.to_i64()
+                    if dx < 0i64 || dx >= w.to_i64() { continue }
+                    let a = match alpha_opt { .Some(am) => am.data[srow + px], .None => 1.0f32 }
+                    if a <= 1e-4f32 { continue }
+                    let j = (srow + px) * 3u64
+                    let y_lin = luminance_rgb(
+                        srgb_to_linear_val(treated.data[j]),
+                        srgb_to_linear_val(treated.data[j + 1u64]),
+                        srgb_to_linear_val(treated.data[j + 2u64]),
+                    )
+                    let cov = clamp_f32((1.0f32 - y_lin) * inv_denom, 0.0f32, 1.0f32) * a
+                    let di = drow + dx.to_u64()
+                    if cov > plate.data[di] { plate.data[di] = cov }
+                }
+            }
+            maps.insert(ink_name, move plate)
+        }
+    }
+    maps
+}
+
+priv fn ensure_plate(mut maps: Map<str, GrayImg>, name: str, w: u64, h: u64) {
+    if !maps.contains(name) {
+        maps.insert(name.clone(), GrayImg.zeros(w, h))
+    }
+}

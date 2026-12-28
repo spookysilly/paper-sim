@@ -1,0 +1,228 @@
+namespace papel
+
+const BAYER8: [u8; 64] = [
+     0u8, 32u8,  8u8, 40u8,  2u8, 34u8, 10u8, 42u8,
+    48u8, 16u8, 56u8, 24u8, 50u8, 18u8, 58u8, 26u8,
+    12u8, 44u8,  4u8, 36u8, 14u8, 46u8,  6u8, 38u8,
+    60u8, 28u8, 52u8, 20u8, 62u8, 30u8, 54u8, 22u8,
+     3u8, 35u8, 11u8, 43u8,  1u8, 33u8,  9u8, 41u8,
+    51u8, 19u8, 59u8, 27u8, 49u8, 17u8, 57u8, 25u8,
+    15u8, 47u8,  7u8, 39u8, 13u8, 45u8,  5u8, 37u8,
+    63u8, 31u8, 55u8, 23u8, 61u8, 29u8, 53u8, 21u8,
+]
+
+/// Symmetric power contrast curve around 0.5.
+@inline
+pub fn contrast_shape(v: f32, contrast: f32) -> f32 {
+    let x = clamp_f32(v, 0.0f32, 1.0f32)
+    if (contrast - 1.0f32).abs() < 1e-4f32 { return x }
+    let c = max_f32(contrast, 0.1f32)
+    if x < 0.5f32 {
+        0.5f32 * (2.0f32 * x).pow(c)
+    } else {
+        1.0f32 - 0.5f32 * (2.0f32 * (1.0f32 - x)).pow(c)
+    }
+}
+
+/// 1-bit dithering (`atkinson`, `floyd-steinberg`, `bayer`) on a coverage plate (`0..1`).
+@overflow(wrap)
+pub fn dither_1bit(cov: GrayImg, algorithm: str) -> GrayImg {
+    let w = cov.w
+    let h = cov.h
+    let alg = ascii_lower(algorithm)
+    let out = GrayImg.zeros(w, h)
+    if alg == "bayer" {
+        for y in 0..h {
+            let by = (y & 7u64) * 8u64
+            let row = y * w
+            for x in 0..w {
+                let thr = (BAYER8[by + (x & 7u64)].to_f32() + 0.5f32) / 64.0f32
+                out.data[row + x] = if cov.data[row + x] > thr { 1.0f32 } else { 0.0f32 }
+            }
+        }
+        return out
+    }
+
+    let buf = cov.data.clone()
+    let is_fs = alg == "floyd-steinberg" || alg == "fs"
+    for y in 0..h {
+        let row = y * w
+        for x in 0..w {
+            let old = buf[row + x]
+            let q = if old >= 0.5f32 { 1.0f32 } else { 0.0f32 }
+            out.data[row + x] = q
+            let err = old - q
+            if is_fs {
+                if x + 1u64 < w { buf[row + x + 1u64] = buf[row + x + 1u64] + err * (7.0f32 / 16.0f32) }
+                if y + 1u64 < h {
+                    let nr = (y + 1u64) * w
+                    if x > 0u64 { buf[nr + x - 1u64] = buf[nr + x - 1u64] + err * (3.0f32 / 16.0f32) }
+                    buf[nr + x] = buf[nr + x] + err * (5.0f32 / 16.0f32)
+                    if x + 1u64 < w { buf[nr + x + 1u64] = buf[nr + x + 1u64] + err * (1.0f32 / 16.0f32) }
+                }
+            } else {
+                // Atkinson: diffuses 6/8 of error to 6 neighbors
+                let e8 = err * 0.125f32
+                if x + 1u64 < w { buf[row + x + 1u64] = buf[row + x + 1u64] + e8 }
+                if x + 2u64 < w { buf[row + x + 2u64] = buf[row + x + 2u64] + e8 }
+                if y + 1u64 < h {
+                    let nr = (y + 1u64) * w
+                    if x > 0u64 { buf[nr + x - 1u64] = buf[nr + x - 1u64] + e8 }
+                    buf[nr + x] = buf[nr + x] + e8
+                    if x + 1u64 < w { buf[nr + x + 1u64] = buf[nr + x + 1u64] + e8 }
+                }
+                if y + 2u64 < h {
+                    buf[(y + 2u64) * w + x] = buf[(y + 2u64) * w + x] + e8
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Superellipse thermal-dot upsampling with horizontal/vertical/diagonal neighbor bridging.
+@overflow(wrap)
+pub fn upsample_dithered_dots(grid: GrayImg, out_w: u64, out_h: u64, dot_px: f32) -> GrayImg {
+    if grid.w == out_w && grid.h == out_h && dot_px <= 1.15f32 {
+        return grid.clone()
+    }
+    let gw = grid.w
+    let gh = grid.h
+    let out = GrayImg.zeros(out_w, out_h)
+    let sx = gw.to_f32() / max_f32(out_w.to_f32(), 1.0f32)
+    let sy = gh.to_f32() / max_f32(out_h.to_f32(), 1.0f32)
+    for y in 0..out_h {
+        let fy = (y.to_f32() + 0.5f32) * sy
+        let gy = min_u64(fy.floor().to_u64(), gh - 1u64)
+        let ly = (fy - gy.to_f32()) * 2.0f32 - 1.0f32 // [-1, 1]
+        let row = y * out_w
+        let ny_i = if ly < 0.0f32 { gy.to_i64() - 1i64 } else { gy.to_i64() + 1i64 }
+        for x in 0..out_w {
+            let fx = (x.to_f32() + 0.5f32) * sx
+            let gx = min_u64(fx.floor().to_u64(), gw - 1u64)
+            let lx = (fx - gx.to_f32()) * 2.0f32 - 1.0f32
+            let center = grid.get(gx, gy)
+            let nx_i = if lx < 0.0f32 { gx.to_i64() - 1i64 } else { gx.to_i64() + 1i64 }
+            let hx = grid.get_clamped(nx_i, gy.to_i64())
+            let vy = grid.get_clamped(gx.to_i64(), ny_i)
+            let dg = grid.get_clamped(nx_i, ny_i)
+            let dx = lx.abs()
+            let dy = ly.abs()
+            if center > 0.5f32 {
+                let r4 = (dx * dx * dx * dx + dy * dy * dy * dy).sqrt().sqrt()
+                let core = smoothstep_f32(1.06f32, 0.72f32, r4)
+                let bridge = 0.55f32 * hx * dx + 0.55f32 * vy * dy + 0.25f32 * dg * dx * dy
+                out.data[row + x] = clamp_f32(core + bridge, 0.0f32, 1.0f32)
+            } else {
+                let bleed = 0.22f32 * hx * dx * dx + 0.22f32 * vy * dy * dy + 0.12f32 * dg * dx * dy
+                out.data[row + x] = clamp_f32(bleed, 0.0f32, 0.45f32)
+            }
+        }
+    }
+    out
+}
+
+/// Dedicated direct-thermal receipt printer renderer.
+@overflow(wrap)
+pub fn render_thermal(
+    mut sheet_lin: RgbImg,
+    art: RgbImg,
+    p: PressParams,
+    ppmm: f32,
+    seed: i64,
+) needs { std.tasks.Tasks } {
+    let w = sheet_lin.w
+    let h = sheet_lin.h
+    let n = w * h
+    let th = p.thermal
+    let rng = rng_for(seed, "thermal")
+    let dot_px = clamp_f32(th.dot_px, 1.0f32, 6.0f32)
+    let gw = max_u64((w.to_f32() / dot_px).round().to_u64(), 4u64)
+    let gh = max_u64((h.to_f32() / dot_px).round().to_u64(), 4u64)
+
+    let dark = GrayImg.zeros(w, h)
+    for i in 0..n {
+        let j = i * 3u64
+        let d = clamp_f32(1.0f32 - luminance_rgb(art.data[j], art.data[j + 1u64], art.data[j + 2u64]), 0.0f32, 1.0f32)
+        dark.data[i] = contrast_shape(d, th.contrast)
+    }
+    let low = resize_cov(dark, gw, gh)
+    let bits = dither_1bit(low, th.dither)
+
+    // Row heat banding + thermal hysteresis
+    let row_heat = Vec.filled<f32>(gh, 1.0f32)
+    let h_raw = Vec.with_capacity<f32>(gh)
+    for _ in 0..gh { h_raw.push(rng.normal_f32()) }
+    let hk = gaussian_kernel_1d(2.5f32)
+    let hrad = hk.len() / 2u64
+    let phase = rng.range_f32(0.0f32, TAU_F32)
+    let prev_load = 0.35f32
+    for y in 0..gh {
+        let acc = 0.0f32
+        for k in 0..hk.len() {
+            acc = acc + h_raw[reflect_index(y.to_i64() + k.to_i64() - hrad.to_i64(), gh)] * hk[k]
+        }
+        let ripple = (0.92f32 * y.to_f32() + phase).sin()
+        let load = 0.0f32
+        let r = y * gw
+        for x in 0..gw { load = load + bits.data[r + x] }
+        load = load / gw.to_f32()
+        let hyst = 0.18f32 * (prev_load - 0.35f32)
+        prev_load = 0.65f32 * prev_load + 0.35f32 * load
+        row_heat[y] = clamp_f32(1.0f32 + th.heat_banding * (0.28f32 * acc + 0.14f32 * ripple + hyst), 0.45f32, 1.45f32)
+    }
+
+    // Nozzle streaks (70% dead/weak columns, 30% hot/stuck)
+    let col_gain = Vec.filled<f32>(gw, 1.0f32)
+    let col_ghost = Vec.filled<f32>(gw, 0.0f32)
+    if th.nozzle_streaks > 1e-4f32 {
+        let scnt = min_u64(rng.poisson(th.nozzle_streaks.to_f64() * (gw.to_f64() / 38.0)), gw / 4u64)
+        for _ in 0..scnt {
+            let cx = rng.below(gw)
+            if rng.next_f32() < 0.70f32 {
+                let wk = rng.range_f32(0.15f32, 0.50f32)
+                col_gain[cx] = min_f32(col_gain[cx], wk)
+                if cx + 1u64 < gw { col_gain[cx + 1u64] = min_f32(col_gain[cx + 1u64], lerp_f32(1.0f32, wk, 0.35f32)) }
+            } else {
+                col_gain[cx] = max_f32(col_gain[cx], rng.range_f32(1.08f32, 1.22f32))
+                col_ghost[cx] = rng.range_f32(0.05f32, 0.16f32) * th.nozzle_streaks
+            }
+        }
+    }
+
+    let burn = upsample_dithered_dots(bits, w, h, dot_px)
+    let coating = smooth_noise(h, w, 0.7f32, 1.0f32, 1.0f32, mut rng)
+
+    // Fade blends linear ink toward aged taupe
+    let fade = clamp_f32(th.fade, 0.0f32, 1.0f32)
+    let base_lin = ink_transmittance_rgb(th.ink_color)
+    let taupe = [0.25f32, 0.24f32, 0.22f32]
+    let faded_lin = [
+        lerp_f32(base_lin[0], taupe[0], fade * 0.65f32),
+        lerp_f32(base_lin[1], taupe[1], fade * 0.65f32),
+        lerp_f32(base_lin[2], taupe[2], fade * 0.65f32),
+    ]
+    let lut = InkTransmittanceLut.from_linear(faded_lin)
+    let eff_strength = 1.0f32 - 0.22f32 * fade
+    let sx = gw.to_f32() / max_f32(w.to_f32(), 1.0f32)
+    let sy = gh.to_f32() / max_f32(h.to_f32(), 1.0f32)
+
+    for y in 0..h {
+        let gy = min_u64((y.to_f32() * sy).floor().to_u64(), gh - 1u64)
+        let rh = row_heat[gy]
+        let row = y * w
+        for x in 0..w {
+            let gx = min_u64((x.to_f32() * sx).floor().to_u64(), gw - 1u64)
+            let idx = row + x
+            let cv = clamp_f32(burn.data[idx] + col_ghost[gx], 0.0f32, 1.0f32)
+            if cv <= 1e-5f32 { continue }
+            let d = clamp_f32(eff_strength * rh * col_gain[gx] * (1.0f32 + 0.06f32 * coating.data[idx]), 0.08f32, 2.5f32)
+            let t = lut.eval(d)
+            let j = idx * 3u64
+            sheet_lin.data[j] = sheet_lin.data[j] * (1.0f32 - cv * (1.0f32 - t[0]))
+            sheet_lin.data[j + 1u64] = sheet_lin.data[j + 1u64] * (1.0f32 - cv * (1.0f32 - t[1]))
+            sheet_lin.data[j + 2u64] = sheet_lin.data[j + 2u64] * (1.0f32 - cv * (1.0f32 - t[2]))
+        }
+    }
+    let _ = ppmm
+}

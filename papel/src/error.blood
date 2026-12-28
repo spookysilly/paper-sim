@@ -1,0 +1,40 @@
+namespace papel
+
+@derive(Show, Eq)
+pub struct PapelError {
+    pub msg: str
+}
+
+pub fn err(move msg: str) -> PapelError {
+    PapelError { msg }
+}
+
+pub fn fail_msg<T>(move msg: str) -> T fails { PapelError } {
+    fail PapelError { msg }
+}
+
+pub fn read_text_file(path: str) -> str needs { std.sys.Fs } fails { PapelError } {
+    try {
+        std.sys.Fs.read_text(path)?
+    } catch {
+        std.sys.IoError { kind, .. } => fail err("failed to read '$path': $kind")
+        std.Malformed { .. } => fail err("invalid UTF-8 in '$path'")
+    }
+}
+
+pub fn read_bytes_file(path: str) -> Vec<u8> needs { std.sys.Fs } fails { PapelError } {
+    try {
+        std.sys.Fs.read(path)?
+    } catch {
+        std.sys.IoError { kind, .. } => fail err("failed to read '$path': $kind")
+    }
+}
+
+pub fn write_text_file(path: str, text: str) needs { std.sys.Fs } fails { PapelError } {
+    let bytes = std.bytes.of_str(text)
+    try {
+        std.sys.Fs.write(path, bytes)?
+    } catch {
+        std.sys.IoError { kind, .. } => fail err("failed to write '$path': $kind")
+    }
+}
